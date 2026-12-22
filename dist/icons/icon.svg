@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Домашняя сеть">
+  <title>Домашняя сеть и умный дом</title>
+
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="36%" r="74%">
+      <stop offset="0%" stop-color="#13251d"/>
+      <stop offset="58%" stop-color="#0b1410"/>
+      <stop offset="100%" stop-color="#070c0a"/>
+    </radialGradient>
+
+    <radialGradient id="core" cx="42%" cy="38%" r="62%">
+      <stop offset="0%" stop-color="#f0fff6"/>
+      <stop offset="38%" stop-color="#4ade80"/>
+      <stop offset="100%" stop-color="#0f8f42"/>
+    </radialGradient>
+
+    <linearGradient id="mesh" x1="12%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="#5eea92"/>
+      <stop offset="55%" stop-color="#2fca69"/>
+      <stop offset="100%" stop-color="#12a04a"/>
+    </linearGradient>
+
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <filter id="soft" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" fill="url(#bg)"/>
+
+  <!-- внешний контур сети -->
+  <g fill="none" stroke="url(#mesh)" stroke-linecap="round" stroke-linejoin="round">
+    <polygon points="256,108 384.2,182 384.2,330 256,404 127.8,330 127.8,182"
+             stroke-width="9" opacity="0.6"/>
+
+    <!-- внутреннее кольцо связи -->
+    <polygon points="356,256 306,342.6 206,342.6 156,256 206,169.4 306,169.4"
+             stroke-width="4" opacity="0.26"/>
+
+    <!-- лучи от ядра -->
+    <g stroke-width="4" opacity="0.2">
+      <line x1="256" y1="256" x2="256" y2="108"/>
+      <line x1="256" y1="256" x2="384.2" y2="182"/>
+      <line x1="256" y1="256" x2="384.2" y2="330"/>
+      <line x1="256" y1="256" x2="256" y2="404"/>
+      <line x1="256" y1="256" x2="127.8" y2="330"/>
+      <line x1="256" y1="256" x2="127.8" y2="182"/>
+    </g>
+  </g>
+
+  <!-- ореол ядра -->
+  <circle cx="256" cy="256" r="72" fill="#22c55e" opacity="0.22" filter="url(#soft)"/>
+
+  <!-- узлы сети -->
+  <g fill="#16241d" stroke="url(#mesh)">
+    <circle cx="256" cy="108" r="16" stroke-width="7"/>
+    <circle cx="384.2" cy="182" r="16" stroke-width="7"/>
+    <circle cx="384.2" cy="330" r="16" stroke-width="7"/>
+    <circle cx="256" cy="404" r="16" stroke-width="7"/>
+    <circle cx="127.8" cy="330" r="16" stroke-width="7"/>
+    <circle cx="127.8" cy="182" r="16" stroke-width="7"/>
+  </g>
+
+  <!-- активные узлы -->
+  <circle cx="384.2" cy="182" r="9" fill="#7af0a6"/>
+  <circle cx="127.8" cy="330" r="9" fill="#7af0a6"/>
+
+  <!-- ядро -->
+  <circle cx="256" cy="256" r="31" fill="url(#core)"/>
+  <circle cx="256" cy="256" r="31" fill="none" stroke="#04130b" stroke-width="3" opacity="0.35"/>
+  <circle cx="256" cy="256" r="9.5" fill="#ffffff"/>
+</svg>

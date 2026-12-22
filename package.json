@@ -1,0 +1,84 @@
+{
+  "name": "headerkit",
+  "version": "1.0.0",
+  "description": "HeaderKit — лёгкий редактор HTTP-заголовков для Chrome и Edge: наборы, условия запросов, импорт и экспорт JSON. Без рекламы и трекинга.",
+  "scripts": {
+    "dev": "BUILD_ENV=dev rollup -c --watch",
+    "build": "BUILD_ENV=dev rollup -c",
+    "build:prod": "BUILD_ENV=prod NODE_ENV=production rollup -c",
+    "test": "jest",
+    "test:unit": "jest --runInBand",
+    "pretest:e2e": "npm run clean && npm run build:prod",
+    "test:e2e": "playwright test",
+    "test:e2e:headed": "npm run clean && npm run build:prod && playwright test --headed",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage",
+    "lint": "eslint src",
+    "lint:fix": "eslint src --fix",
+    "clean": "rimraf dist",
+    "icons:gen": "node scripts/generate-icons.js",
+    "i18n:gen": "node scripts/gen-locales.cjs",
+    "zip:prod": "npm run clean && npm run build:prod && npm run zip:only",
+    "zip": "npm run zip:prod",
+    "zip:only": "node scripts/package-extension.cjs"
+  },
+  "keywords": [
+    "browser-extension",
+    "http-headers",
+    "modheader",
+    "debugging",
+    "chrome-extension"
+  ],
+  "author": "McConfig",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.24.0",
+    "@babel/preset-env": "^7.24.0",
+    "@playwright/test": "^1.62.0",
+    "@rollup/plugin-commonjs": "^25.0.7",
+    "@rollup/plugin-node-resolve": "^15.2.3",
+    "@rollup/plugin-replace": "^5.0.5",
+    "@rollup/plugin-terser": "^1.0.0",
+    "autoprefixer": "^10.4.21",
+    "babel-jest": "^29.7.0",
+    "eslint": "^8.57.0",
+    "jest": "^29.7.0",
+    "jest-environment-jsdom": "^29.7.0",
+    "rimraf": "^5.0.5",
+    "rollup": "^4.9.6",
+    "rollup-plugin-copy": "^3.5.0",
+    "rollup-plugin-postcss": "^4.0.2",
+    "sharp": "^0.34.3"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "testMatch": [
+      "<rootDir>/tests/**/*.test.js"
+    ],
+    "collectCoverageFrom": [
+      "src/**/*.js",
+      "!src/**/*.test.js"
+    ],
+    "coverageThreshold": {
+      "global": {
+        "branches": 50,
+        "functions": 60,
+        "lines": 60,
+        "statements": 60
+      }
+    },
+    "coverageDirectory": "coverage",
+    "coverageReporters": [
+      "text",
+      "lcov",
+      "html"
+    ]
+  },
+  "browserslist": [
+    "Chrome >= 88",
+    "Edge >= 88"
+  ]
+}

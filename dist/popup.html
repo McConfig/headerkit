@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HeaderKit</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <section id="app" class="hk-app">
+    <header class="hk-top">
+      <div class="hk-brand">
+        <img src="icons/icon32.png" alt="" width="18" height="18">
+        <span>HeaderKit</span>
+      </div>
+      <div class="hk-top-actions">
+        <button id="toggleBtn" class="hk-pause" type="button" aria-pressed="false" hidden disabled>
+          <svg viewBox="0 0 24 24" class="hk-icon" fill="currentColor" aria-hidden="true"></svg>
+          <span data-i18n="resume">Продолжить</span>
+        </button>
+        <button id="importBtn" class="hk-tool" type="button"
+          title="Импорт из JSON" data-i18n-title="importJsonTitle">
+          <svg viewBox="0 0 24 24" class="hk-icon" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 4v11"/>
+            <path d="M7.5 10.5L12 15l4.5-4.5"/>
+            <path d="M5 19h14"/>
+          </svg>
+          <span data-i18n="importJson">Импорт</span>
+        </button>
+        <button id="exportBtn" class="hk-tool" type="button"
+          title="Экспорт в JSON" data-i18n-title="exportJsonTitle" hidden disabled>
+          <svg viewBox="0 0 24 24" class="hk-icon" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 15V4"/>
+            <path d="M7.5 8.5L12 4l4.5 4.5"/>
+            <path d="M5 19h14"/>
+          </svg>
+          <span data-i18n="exportJson">Экспорт</span>
+        </button>
+        <input id="importFile" type="file" accept=".json,application/json" hidden>
+      </div>
+    </header>
+
+    <div id="setBar" class="hk-setbar">
+      <div id="setChips" class="hk-chips" role="tablist" aria-label="Наборы"></div>
+      <button id="addSetBtn" class="hk-chip-add" type="button" title="Новый набор" aria-label="Новый набор">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+          stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button id="setMenuBtn" class="hk-icon-btn" type="button" title="Действия с набором"
+        aria-label="Действия с набором">⋯</button>
+      <div id="setRename" class="hk-rename" hidden>
+        <input id="setRenameInput" class="hk-input" aria-label="Имя набора">
+        <button id="setRenameSave" class="hk-save" type="button">Сохранить</button>
+      </div>
+    </div>
+
+    <div id="notice" class="hk-notice" hidden>
+      <span id="noticeText"></span>
+    </div>
+
+    <div id="reorderBar" class="hk-reorder" hidden>
+      <span data-i18n="reorderBarLabel">Порядок заголовков</span>
+      <button id="reorderUndo" class="hk-reorder-undo" type="button" data-i18n="undo" disabled>Отменить</button>
+      <button id="reorderDone" class="hk-reorder-done" type="button" data-i18n="done">Готово</button>
+    </div>
+
+    <span id="headerAnnouncement" class="hk-sr" role="status" aria-live="polite"></span>
+    <p id="headerStatus" class="hk-status" role="status"></p>
+
+    <main class="hk-body">
+      <div id="headers" class="hk-rows"></div>
+
+      <section id="conditionsSection" class="hk-conditions"
+        aria-label="Условия применения" data-i18n-aria-label="conditionsLabel" hidden>
+        <button id="conditionsSummary" class="hk-cond-summary" type="button"
+          aria-controls="conditionsPanel" aria-expanded="false"></button>
+        <div id="conditionsPanel" class="hk-cond-panel" hidden>
+          <div id="conditions" class="hk-cond-list"></div>
+          <div class="hk-cond-foot">
+            <button id="testUrlBtn" class="hk-link" type="button"
+              aria-controls="urlTester" aria-expanded="false">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 3h6M10 3v6.5L5.5 18A2 2 0 007.3 21h9.4a2 2 0 001.8-3L14 9.5V3"/>
+              </svg>
+              <span data-i18n="testUrlLink">Проверить URL</span>
+            </button>
+          </div>
+          <div id="urlTester" class="hk-tester" hidden>
+            <div class="hk-tester-head">
+              <span data-i18n="urlTestHeading">Проверка URL</span>
+              <button id="urlTesterDone" class="hk-icon-btn" type="button"
+                aria-label="Закрыть проверку URL" data-i18n-aria-label="closeUrlTest"
+                title="Закрыть" data-i18n-title="close">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+                  stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6L6 18"/>
+                </svg>
+              </button>
+            </div>
+            <div class="hk-tester-row">
+              <input id="urlTesterInput" class="hk-input"
+                placeholder="https://api.example.com/path" data-i18n-placeholder="urlPlaceholder"
+                aria-label="URL для проверки" data-i18n-aria-label="urlToTest"
+                aria-describedby="urlTesterResult" aria-invalid="false">
+              <button id="urlTesterRun" class="hk-test-run" type="button" data-i18n="test" disabled>Проверить</button>
+            </div>
+            <div id="urlTesterResult" class="hk-tester-result" aria-live="polite" hidden></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="hk-foot">
+      <button id="addHeaderBtn" class="hk-link" type="button" disabled>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+          stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span data-i18n="addHeader">Заголовок</span>
+      </button>
+      <button id="addConditionBtn" class="hk-link" type="button" disabled>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+          stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span data-i18n="addCondition">Условие</span>
+      </button>
+      <a id="feedbackLink" class="hk-feedback" target="_blank"
+        rel="noopener" data-i18n="feedback" hidden>Обратная связь</a>
+    </footer>
+
+    <div id="setMenu" class="hk-menu" role="menu" hidden></div>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>

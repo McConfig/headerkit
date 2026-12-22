@@ -1,0 +1,186 @@
+/**
+ * Русские сообщения интерфейса HeaderKit.
+ *
+ * Это единственный источник текстов. Скрипт `npm run i18n:gen` собирает из
+ * него `_locales/ru/messages.json`, который использует Chrome, а тест
+ * `tests/i18n.test.js` проверяет, что файлы не разошлись.
+ *
+ * Правила:
+ * - `message` — текст, который видит пользователь;
+ * - `$1`, `$2` — подстановки, передаются вторым аргументом `t()`;
+ * - названия протоколов (`HK_*`), имена ключей хранилища и console-логи
+ *   остаются английскими: это внутренние идентификаторы, а не интерфейс.
+ */
+export const locale = 'ru';
+
+export const messages = {
+  extName: { message: 'HeaderKit' },
+  extNameDev: { message: 'HeaderKit (Dev)' },
+  extDescription: {
+    message: 'Лёгкий редактор HTTP-заголовков: наборы, условия запросов, импорт и экспорт JSON. Без рекламы и трекинга.'
+  },
+
+  // Верхняя панель и набор
+  importJson: { message: 'Импорт' },
+  exportJson: { message: 'Экспорт' },
+  importJsonTitle: { message: 'Импортировать набор из JSON' },
+  exportJsonTitle: { message: 'Экспортировать набор в JSON' },
+  imported: { message: 'Набор импортирован' },
+  exported: { message: 'Файл сохранён' },
+  importFailed: { message: 'Не удалось импортировать набор' },
+  importInvalidJson: { message: 'Файл не является корректным JSON' },
+  importUnsupportedFormat: { message: 'Формат файла не поддерживается' },
+  importFileTooLarge: { message: 'Файл больше $1 КБ' },
+  importNoHeaders: { message: 'В файле нет заголовков' },
+  importInvalidHeader: { message: 'Некорректный заголовок «$1»: $2' },
+  importInvalidCondition: { message: 'Некорректное условие «$1»: $2' },
+  save: { message: 'Сохранить' },
+  profileNameLabel: { message: 'Имя профиля' },
+  resume: { message: 'Продолжить' },
+  pause: { message: 'Пауза' },
+  reorderBarLabel: { message: 'Изменить порядок заголовков' },
+  undo: { message: 'Отменить' },
+  done: { message: 'Готово' },
+
+  // Баннер паузы
+  pausedStrong: { message: 'Пауза.' },
+  pausedNoApply: { message: 'Заголовки не применяются.' },
+  pausedOtherProfiles: { message: 'Другие профили остаются активны: $1.' },
+
+  // Заголовки
+  moveHeader: { message: 'Переместить заголовок $1' },
+  dragReorderHint: { message: 'Перетащите или используйте стрелки' },
+  toggleHeader: { message: 'Включить или выключить заголовок' },
+  headerNamePlaceholder: { message: 'Имя' },
+  headerNameLabel: { message: 'Имя заголовка' },
+  headerValuePlaceholder: { message: 'Значение' },
+  headerValueLabel: { message: 'Значение заголовка' },
+  deleteHeader: { message: 'Удалить заголовок' },
+  delete: { message: 'Удалить' },
+  overriddenBy: { message: 'Переопределено профилем «$1» на совпадающих запросах' },
+  addNote: { message: 'Добавить заметку…' },
+  noteForHeader: { message: 'Заметка к заголовку $1' },
+
+  // Фильтры запросов
+  requestFiltersLabel: { message: 'Фильтры запросов' },
+  appliesTo: { message: 'Применяется к' },
+  allRequests: { message: 'Все запросы' },
+  currentHost: { message: 'Текущий хост' },
+  domainAndSubdomains: { message: 'Домен и поддомены' },
+  currentUrlPrefix: { message: 'Текущий префикс URL' },
+  recommendedFilterValues: { message: 'Рекомендуемые значения фильтра' },
+  fromThisPage: { message: 'С этой страницы' },
+  toggleFilter: { message: 'Включить или выключить фильтр' },
+  filterPlaceholder: { message: 'Домен, URL, маска или регулярное выражение' },
+  requestFilterLabel: { message: 'Фильтр запросов' },
+  deleteFilter: { message: 'Удалить фильтр' },
+  filtersPerProfileLimit: { message: 'Не больше $1 фильтров на профиль' },
+  tagPaused: { message: 'Пауза' },
+  activeOnThisTab: { message: 'Действует на этой вкладке' },
+  notOnThisTab: { message: 'Не действует на этой вкладке' },
+  activeWithRegex: { message: 'Действует по регулярному выражению' },
+
+  // Наборы, условия и заметки
+  setMenuHeading: { message: 'Набор' },
+  conditionsLabel: { message: 'Условия применения' },
+  addCondition: { message: 'Условие' },
+  toggleCondition: { message: 'Включить или выключить условие' },
+  conditionPlaceholder: { message: 'Домен, URL, маска или регулярка' },
+  conditionLabel: { message: 'Условие применения' },
+  deleteCondition: { message: 'Удалить условие' },
+
+  // Проверка URL
+  testUrlLink: { message: 'Проверить URL' },
+  urlTestHeading: { message: 'Проверка URL' },
+  closeUrlTest: { message: 'Закрыть проверку URL' },
+  close: { message: 'Закрыть' },
+  urlPlaceholder: { message: 'https://api.example.com/path' },
+  urlToTest: { message: 'URL для проверки' },
+  test: { message: 'Проверить' },
+  testing: { message: 'Проверяем…' },
+  testUrlTooLong: { message: 'URL для проверки длиннее $1 символов' },
+  enterValidUrl: { message: 'Введите корректный URL или домен' },
+  matchesAllRequests: { message: 'Совпадает со всеми запросами — активных фильтров нет' },
+  matchedByOne: { message: 'Совпадает по 1 правилу' },
+  matchedByMany: { message: 'Совпадает по правилам: $1' },
+  noRuleMatches: { message: 'Ни одно правило не совпадает с этим URL' },
+  regexTestingUnavailable: { message: 'Проверка регулярного выражения недоступна' },
+  filterTooComplex: { message: 'Фильтр слишком сложный для безопасной проверки' },
+
+  // Кнопки в подвале
+  addHeader: { message: 'Заголовок' },
+  addConditionButton: { message: 'Добавить условие' },
+  feedback: { message: 'Обратная связь' },
+
+  // Меню профилей
+  profilesHeading: { message: 'Профили' },
+  toggleProfile: { message: 'Переключить профиль $1' },
+  runningClickToPause: { message: 'Работает — нажмите, чтобы поставить на паузу' },
+  pausedClickToResume: { message: 'Пауза — нажмите, чтобы продолжить' },
+  rename: { message: 'Переименовать' },
+  renameProfile: { message: 'Переименовать профиль $1' },
+  more: { message: 'Ещё' },
+  actionsForProfile: { message: 'Действия с профилем $1' },
+  duplicate: { message: 'Дублировать' },
+  reorderHeadersAction: { message: 'Изменить порядок заголовков' },
+  deleteProfileAction: { message: 'Удалить' },
+  addProfile: { message: 'Добавить профиль' },
+  profileMetaHeaders: { message: 'Заголовки: $1' },
+  profileMetaFilters: { message: 'Фильтры: $1' },
+  profileMetaAllRequests: { message: 'все запросы' },
+
+  // Блок отображения
+  displayPreferences: { message: 'Настройки отображения' },
+  displayHeading: { message: 'Отображение' },
+  showNotes: { message: 'Показывать заметки' },
+  showNotesAcross: { message: 'Во всех профилях' },
+  notesPrefFailed: { message: 'Не удалось сохранить настройку отображения. Попробуйте ещё раз.' },
+
+  // Порядок заголовков
+  headerMoved: { message: 'Заголовок перемещён на позицию $1 из $2.' },
+  orderSaveFailed: { message: 'Не удалось сохранить порядок. Попробуйте ещё раз.' },
+
+
+  // Диалог удаления профиля
+  deleteDialogTitle: { message: 'Удалить «$1»?' },
+  deleteDialogBody: { message: 'Заголовки и фильтры будут удалены. Отменить это нельзя.' },
+  deleteDialogBodyActive: {
+    message: 'Заголовки и фильтры будут удалены, профиль перестанет работать. Отменить это нельзя.'
+  },
+  cancel: { message: 'Отмена' },
+  confirmDelete: { message: 'Удалить' },
+
+  // Подписи иконки на панели браузера
+  actionTitleActive: { message: 'HeaderKit — активно, заголовков: $1' },
+  actionTitleReady: { message: 'HeaderKit — готов, добавьте заголовок' },
+
+  // Ограничения набора
+  setConditionLimit: { message: 'В наборе может быть не больше $1 условий' },
+
+  // Валидация заголовков
+  headerNameRequired: { message: 'Укажите имя заголовка' },
+  headerNameInvalid: { message: 'Имя заголовка содержит недопустимые символы' },
+  headerValueRequired: { message: 'Укажите значение заголовка' },
+  headerValueControlChars: { message: 'Значение заголовка не может содержать управляющие символы' },
+  headerValueTooLong: { message: 'Значение заголовка должно быть не длиннее 8192 символов' },
+
+  // Валидация фильтров
+  regexTooLong: { message: 'Регулярное выражение должно быть не длиннее $1 символов' },
+  regexTooManyGroups: { message: 'В регулярном выражении допустимо не больше $1 групп' },
+  regexTooDeep: { message: 'Глубина вложенности регулярного выражения — не больше $1 уровней' },
+  regexBackreferences: { message: 'Обратные ссылки в регулярном выражении не поддерживаются' },
+  regexLookaround: { message: 'Конструкции lookaround в регулярном выражении не поддерживаются' },
+  regexNestedRepeat: { message: 'Регулярное выражение содержит повторяющуюся вложенную конструкцию' },
+  regexAmbiguousAlternative: {
+    message: 'Регулярное выражение содержит неоднозначную повторяющуюся альтернативу'
+  },
+  filterSpaces: { message: 'Пробелы не поддерживаются' },
+  filterRemoveToApplyAll: { message: 'Уберите фильтр, чтобы применять ко всем запросам' },
+  filterTooManyWildcards: { message: 'Допустимо не больше $1 символов *' },
+  filterInvalidHttpUrl: { message: 'Введите корректный HTTP(S) URL' },
+  filterInvalidHostOrUrl: { message: 'Введите хост или полный HTTP(S) URL' },
+  filterExpressionTooLong: { message: 'Выражение фильтра должно быть не длиннее $1 символов' },
+  regexOnlyIflag: { message: 'Поддерживается только флаг i' },
+  regexAsciiOnly: { message: 'Регулярное выражение должно состоять из ASCII-символов' },
+  regexInvalid: { message: 'Некорректное регулярное выражение' }
+};

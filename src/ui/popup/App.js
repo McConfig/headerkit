@@ -1,0 +1,1404 @@
+/**
+ * Контроллер попапа HeaderKit.
+ *
+ * Держит состояние, общается с service worker и раскладывает данные по
+ * компонентам: чипы наборов, список заголовков, условия, плашка состояния.
+ */
+import { HeaderSet } from '../../core/HeaderSet.js';
+import { HeaderReorder } from './HeaderReorder.js';
+import {
+  normalizeRequestMatch,
+  RequestFilterLimits,
+  requestMatchMatchesUrl
+} from '../../core/conditions.js';
+import {
+  serializeSet,
+  parseSetFile,
+  exportFileName
+} from '../../core/transfer.js';
+import { ValidationUtils } from '../../core/validation.js';
+import { t, applyI18n } from '../../core/i18n.js';
+import {
+  FEEDBACK_URL,
+  ICON,
+  hasEffectiveHeaders,
+  uiState,
+  activeConditions,
+  findOverridingSet,
+  selectorValue
+} from './state.js';
+import { renderChips, renderSetMenu } from './components/Chips.js';
+import { renderHeaderRows } from './components/Headers.js';
+import {
+  renderSummary,
+  renderConditionRows,
+  summaryText,
+  conditionTag
+} from './components/Conditions.js';
+import { noticeText } from './components/Notice.js';
+
+export { hasEffectiveHeaders, findOverridingSet };
+export { findOverridingSet as findOverridingProfile };
+export const getPopupUiState = uiState;
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+export class Popup {
+  constructor() {
+    this.ICON = ICON;
+    this.sets = [];
+    this.selectedSetId = '';
+    this.currentSet = null;
+    this.ui = uiState(null);
+    this.currentTabUrl = '';
+    this.currentTabHost = '';
+    this.currentTabRoot = '';
+
+    this.conditionsOpen = false;
+    this.testerOpen = false;
+    this.testValue = '';
+    this.testSubmitted = false;
+    this.testPending = false;
+    this.testError = '';
+    this.testMatchedConditions = new Set();
+    this.menuOpen = false;
+    this.renamingSet = false;
+    this.renameDraft = '';
+    this.touchedConditions = new Set();
+    this.showNotes = false;
+    this._confirmedShowNotes = false;
+    this._notesRevision = 0;
+    this.notesError = '';
+    this.reordering = false;
+    this.orderHistory = [];
+
+    this._initialized = false;
+    this._setRevisions = new Map();
+    this._lastMutationPromise = Promise.resolve();
+    this._pendingHeaderFocus = null;
+    this._pendingConditionFocus = null;
+    this._testWorker = null;
+    this._testTimer = null;
+    this._testRunId = 0;
+
+    this.cacheElements();
+    this.ready = this.init();
+  }
+
+  cacheElements() {
+    this.$app = document.getElementById('app');
+    this.$setChips = document.getElementById('setChips');
+    this.$addSet = document.getElementById('addSetBtn');
+    this.$setMenuBtn = document.getElementById('setMenuBtn');
+    this.$setRename = document.getElementById('setRename');
+    this.$setRenameInput = document.getElementById('setRenameInput');
+    this.$setRenameSave = document.getElementById('setRenameSave');
+    this.$toggle = document.getElementById('toggleBtn');
+    this.$import = document.getElementById('importBtn');
+    this.$export = document.getElementById('exportBtn');
+    this.$importFile = document.getElementById('importFile');
+    this.$notice = document.getElementById('notice');
+    this.$noticeText = document.getElementById('noticeText');
+    this.$headers = document.getElementById('headers');
+    this.$conditionsSection = document.getElementById('conditionsSection');
+    this.$conditionsSummary = document.getElementById('conditionsSummary');
+    this.$conditionsPanel = document.getElementById('conditionsPanel');
+    this.$conditions = document.getElementById('conditions');
+    this.$testUrl = document.getElementById('testUrlBtn');
+    this.$tester = document.getElementById('urlTester');
+    this.$testerInput = document.getElementById('urlTesterInput');
+    this.$testerRun = document.getElementById('urlTesterRun');
+    this.$testerResult = document.getElementById('urlTesterResult');
+    this.$testerDone = document.getElementById('urlTesterDone');
+    this.$addHeader = document.getElementById('addHeaderBtn');
+    this.$addCondition = document.getElementById('addConditionBtn');
+    this.$feedback = document.getElementById('feedbackLink');
+    this.$menu = document.getElementById('setMenu');
+    this.$reorderBar = document.getElementById('reorderBar');
+    this.$reorderDone = document.getElementById('reorderDone');
+    this.$reorderUndo = document.getElementById('reorderUndo');
+    this.$headerStatus = document.getElementById('headerStatus');
+  }
+
+  async init() {
+    applyI18n(document);
+    await Promise.all([this.ensureSetState(), this.loadCurrentTab()]);
+    this.ensureHeaderInput(this.currentSet);
+    this.render();
+    this.bindEvents();
+    this._initialized = true;
+    this.updateControlsUI();
+
+    if (FEEDBACK_URL && this.$feedback) {
+      this.$feedback.href = FEEDBACK_URL;
+      this.$feedback.hidden = false;
+    }
+  }
+
+  async sendMessage(message) {
+    return globalThis.chrome?.runtime?.sendMessage(message);
+  }
+
+  async fetchState() {
+    try {
+      const response = await this.sendMessage({ action: 'getState' });
+      if (response?.success && Array.isArray(response.data?.sets)) {
+        return response.data;
+      }
+    } catch (_) {
+      // Ниже попробуем прочитать хранилище напрямую.
+    }
+
+    try {
+      const stored = await globalThis.chrome?.storage?.local?.get?.([
+        'sets',
+        'uiState'
+      ]);
+      const sets = Array.isArray(stored?.sets) ? stored.sets : [];
+      return {
+        sets,
+        selectedSetId: stored?.uiState?.selectedSetId || sets[0]?.id || '',
+        showNotes: stored?.uiState?.showNotes === true
+      };
+    } catch (_) {
+      return { sets: [], selectedSetId: '', showNotes: false };
+    }
+  }
+
+  applySetState(state) {
+    // Ответ выбора набора может прийти раньше, чем оптимистичное
+    // переключение заметок.
+    if (!this._notesRevision && typeof state?.showNotes === 'boolean') {
+      this.showNotes = state.showNotes;
+      this._confirmedShowNotes = state.showNotes;
+    }
+    this.sets = (state?.sets || []).map(set => new HeaderSet(set));
+    this.selectedSetId = state?.selectedSetId || this.sets[0]?.id || '';
+    this.currentSet = this.sets.find(set => set.id === this.selectedSetId)
+      || this.sets[0] || null;
+    if (this.currentSet) this.selectedSetId = this.currentSet.id;
+    this.ui = uiState(this.currentSet);
+  }
+
+  async ensureSetState() {
+    let state = await this.fetchState();
+    if (!state.sets.length) {
+      try {
+        const response = await this.sendMessage({
+          action: 'addSet',
+          data: {
+            name: 'Без названия',
+            active: false,
+            headers: []
+          }
+        });
+        if (response?.success) {
+          state = {
+            ...state,
+            sets: [response.data],
+            selectedSetId: response.data.id
+          };
+        }
+      } catch (_) {
+        // Ниже создадим набор только в памяти.
+      }
+    }
+
+    if (!state.sets.length) {
+      const fallback = new HeaderSet({ name: 'Без названия', active: false, headers: [] });
+      state = {
+        ...state,
+        sets: [fallback.toJSON()],
+        selectedSetId: fallback.id
+      };
+    }
+    this.applySetState(state);
+  }
+
+  async refreshSetState() {
+    const state = await this.fetchState();
+    if (state.sets.length) this.applySetState(state);
+    return this.currentSet;
+  }
+
+  async loadCurrentTab() {
+    try {
+      const tabs = await globalThis.chrome?.tabs?.query?.({
+        active: true,
+        currentWindow: true
+      });
+      const value = tabs?.[0]?.url || '';
+      const url = new URL(value);
+      if (!/^https?:$/.test(url.protocol)) return;
+      this.currentTabUrl = url.href;
+      this.currentTabHost = url.hostname;
+      const parts = url.hostname.split('.').filter(Boolean);
+      this.currentTabRoot = parts.length > 1
+        ? parts.slice(-2).join('.')
+        : url.hostname;
+    } catch (_) {
+      // Вкладка может быть служебной или недоступной.
+    }
+  }
+
+  ensureHeaderInput(set) {
+    if (!set || set.headers.length) return;
+    set.headers = [{ name: '', value: '', enabled: true, direction: 'request' }];
+  }
+
+  escape(value) {
+    return String(value ?? '').replace(/[&<>"']/g, character => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      '\'': '&#39;'
+    })[character]);
+  }
+
+  render() {
+    if (!this.currentSet) return;
+    this.ensureHeaderInput(this.currentSet);
+    this.ui = uiState(this.currentSet);
+    this.renderChips();
+    this.renderHeaders();
+    this.renderConditions();
+    this.renderMenu();
+    this.updateControlsUI();
+  }
+
+  renderChips() {
+    if (this.$setChips) this.$setChips.innerHTML = renderChips(this);
+    if (this.$setRename) this.$setRename.hidden = !this.renamingSet;
+    if (this.$setChips) this.$setChips.hidden = this.renamingSet;
+    if (this.$addSet) this.$addSet.hidden = this.renamingSet;
+    if (this.$setRenameInput && this.renamingSet) {
+      this.$setRenameInput.value = this.renameDraft;
+    }
+  }
+
+  renderHeaders() {
+    if (!this.$headers) return;
+    this.headerReorder?.cancel();
+    this.$app?.classList.toggle('is-reordering', this.reordering);
+    if (this.$reorderBar) this.$reorderBar.hidden = !this.reordering;
+    if (this.$reorderUndo) this.$reorderUndo.disabled = !this.orderHistory.length;
+    this.$headers.innerHTML = renderHeaderRows(this);
+
+    if (this._pendingHeaderFocus !== null) {
+      const id = this._pendingHeaderFocus;
+      this._pendingHeaderFocus = null;
+      setTimeout(() => {
+        this.$headers
+          ?.querySelector(`[data-header-id="${selectorValue(id)}"] .hk-name`)
+          ?.focus();
+      }, 0);
+    }
+  }
+
+  renderConditions() {
+    if (!this.$conditionsSection) return;
+    const conditions = this.currentSet?.conditions || [];
+    this.$conditionsSection.hidden = !conditions.length;
+    if (!conditions.length) {
+      this.conditionsOpen = false;
+      this.closeTester(false);
+      return;
+    }
+
+    if (this.$conditionsSummary) {
+      this.$conditionsSummary.setAttribute('aria-expanded', String(this.conditionsOpen));
+      this.$conditionsSummary.innerHTML = renderSummary(this);
+    }
+    if (this.$conditionsPanel) this.$conditionsPanel.hidden = !this.conditionsOpen;
+    if (this.$conditions) {
+      this.$conditions.innerHTML = this.conditionsOpen ? renderConditionRows(this) : '';
+    }
+    if (this.$tester) this.$tester.hidden = !this.testerOpen || !this.conditionsOpen;
+    if (this.$testUrl) {
+      this.$testUrl.hidden = this.testerOpen;
+      this.$testUrl.setAttribute('aria-expanded', String(this.testerOpen));
+    }
+    if (this.$testerInput && this.$testerInput.value !== this.testValue) {
+      this.$testerInput.value = this.testValue;
+    }
+    if (this.$testerRun) {
+      this.$testerRun.disabled = this.ui.paused
+        || !this.testValue.trim()
+        || this.testPending;
+    }
+    this.renderTestResult();
+
+    if (this._pendingConditionFocus !== null) {
+      const id = this._pendingConditionFocus;
+      this._pendingConditionFocus = null;
+      setTimeout(() => {
+        this.$conditions
+          ?.querySelector(`[data-condition-id="${selectorValue(id)}"] .hk-condition-input`)
+          ?.focus();
+      }, 0);
+    }
+  }
+
+  renderMenu() {
+    if (!this.$menu) return;
+    this.$menu.hidden = !this.menuOpen;
+    this.$menu.innerHTML = this.menuOpen ? renderSetMenu(this) : '';
+  }
+
+  updateControlsUI() {
+    if (!this.currentSet) return;
+    const state = this.ui;
+    this.$app?.classList.toggle('is-paused', state.paused);
+
+    if (this.$notice && this.$noticeText) {
+      const text = noticeText(this);
+      this.$notice.hidden = !text;
+      this.$noticeText.textContent = text;
+    }
+    if (this.$toggle) {
+      this.$toggle.hidden = !state.actionsVisible;
+      this.$toggle.disabled = !state.actionsVisible;
+      this.$toggle.setAttribute('data-enabled', String(state.enabled));
+      this.$toggle.setAttribute('aria-pressed', String(state.enabled));
+      this.$toggle.innerHTML = state.enabled
+        ? `${ICON.pause}<span>${t('pause')}</span>`
+        : `${ICON.play}<span>${t('resume')}</span>`;
+    }
+    if (this.$export) {
+      this.$export.hidden = !state.actionsVisible;
+      this.$export.disabled = !state.actionsVisible;
+    }
+    if (this.$addHeader) this.$addHeader.disabled = !this._initialized || state.paused;
+    if (this.$addCondition) {
+      const atLimit = (this.currentSet.conditions?.length || 0)
+        >= RequestFilterLimits.MAX_FILTERS_PER_PROFILE;
+      this.$addCondition.disabled = !this._initialized || state.paused || atLimit;
+      if (atLimit) {
+        this.$addCondition.title = t('setConditionLimit', RequestFilterLimits.MAX_FILTERS_PER_PROFILE);
+      } else {
+        this.$addCondition.removeAttribute('title');
+      }
+    }
+    if (this.$conditionsSummary) this.$conditionsSummary.disabled = state.paused;
+  }
+
+  bindEvents() {
+    this.headerReorder = new HeaderReorder(this.$headers, (id, index) =>
+      this.moveHeader(id, index)
+    );
+    this.$reorderDone?.addEventListener('click', () => this.finishHeaderReorder());
+    this.$reorderUndo?.addEventListener('click', () => this.undoHeaderOrder());
+    this.$addHeader?.addEventListener('click', () => this.addHeader());
+    this.$addCondition?.addEventListener('click', () => this.addCondition());
+    this.$addSet?.addEventListener('click', () => this.createSet());
+    this.$toggle?.addEventListener('click', () =>
+      this.toggleSet(this.currentSet.id, !this.currentSet.active)
+    );
+    this.$export?.addEventListener('click', () => this.exportSetJson());
+    this.$import?.addEventListener('click', () => this.$importFile?.click());
+    this.$importFile?.addEventListener('change', event =>
+      this.handleImportFile(event)
+    );
+    this.$setMenuBtn?.addEventListener('click', event => {
+      event.stopPropagation();
+      if (this.menuOpen) {
+        this.closeMenu();
+        return;
+      }
+      this.openMenu();
+    });
+    this.$setRenameSave?.addEventListener('click', () => this.finishRename());
+
+    this.$setChips?.addEventListener('click', event => {
+      const chip = event.target.closest('[data-set-id]');
+      if (chip) this.selectSet(chip.dataset.setId);
+    });
+
+    this.$conditionsSummary?.addEventListener('click', () => {
+      this.conditionsOpen = !this.conditionsOpen;
+      if (!this.conditionsOpen) this.closeTester(false);
+      this.renderConditions();
+    });
+    this.$testUrl?.addEventListener('click', () => {
+      this.testerOpen = true;
+      this.testValue = '';
+      this.testSubmitted = false;
+      this.renderConditions();
+      setTimeout(() => this.$testerInput?.focus(), 0);
+    });
+    this.$testerDone?.addEventListener('click', () => this.closeTester(true));
+    this.$testerRun?.addEventListener('click', () => this.runUrlTest());
+
+    this.$headers?.addEventListener('input', event => {
+      if (event.target.matches('.hk-note')) {
+        this.syncHeadersFromDom();
+        this.persistSet(this.currentSet);
+        return;
+      }
+      if (event.target.matches('.hk-name, .hk-value')) {
+        if (event.target.matches('.hk-name')) {
+          const invalid = !!event.target.value.trim()
+            && ValidationUtils.validateHeaderName(event.target.value).length > 0;
+          event.target.setAttribute('aria-invalid', String(invalid));
+        }
+        this.persistCurrentState();
+        this.updateHeaderOverrideWarnings();
+      }
+    });
+    this.$headers?.addEventListener('change', event => {
+      if (event.target.matches('.hk-toggle')) {
+        this.persistCurrentState();
+        this.updateHeaderOverrideWarnings();
+      }
+    });
+    this.$headers?.addEventListener('click', event => {
+      const button = event.target.closest('.hk-remove-header');
+      if (!button) return;
+      this.deleteHeader(button.closest('.hk-header-row')?.dataset.headerId);
+    });
+    this.$headers?.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      if (event.target.matches('.hk-name')) {
+        event.preventDefault();
+        event.target.closest('.hk-header-row')?.querySelector('.hk-value')?.focus();
+      } else if (event.target.matches('.hk-value')) {
+        event.preventDefault();
+        this.addHeader();
+      }
+    });
+
+    this.$conditions?.addEventListener('input', event => {
+      if (!event.target.matches('.hk-condition-input')) return;
+      const row = event.target.closest('.hk-condition-row');
+      const id = row?.dataset.conditionId;
+      const normalized = normalizeRequestMatch({ expression: event.target.value });
+      this.stopTestWorker();
+      this.updateCondition(id, {
+        expression: event.target.value,
+        runtimeValidationReason: ''
+      }, true);
+      const suggestions = row?.querySelector('.hk-suggestions');
+      if (suggestions) suggestions.hidden = !!event.target.value.trim();
+      const invalid = !!event.target.value.trim() && !normalized.validation.valid;
+      event.target.setAttribute('aria-invalid', String(invalid));
+      const error = row?.querySelector('.hk-condition-error');
+      if (error) {
+        error.hidden = !invalid;
+        error.textContent = invalid ? normalized.validation.reason : '';
+      }
+      this.updateSummaryOnly();
+    });
+    this.$conditions?.addEventListener('change', event => {
+      if (!event.target.matches('.hk-condition-toggle')) return;
+      const id = event.target.closest('.hk-condition-row')?.dataset.conditionId;
+      this.updateCondition(id, { enabled: event.target.checked });
+      this.renderConditions();
+    });
+    this.$conditions?.addEventListener('click', event => {
+      const removeButton = event.target.closest('.hk-remove-condition');
+      if (removeButton) {
+        this.deleteCondition(removeButton.closest('.hk-condition-row')?.dataset.conditionId);
+        return;
+      }
+      const suggestion = event.target.closest('[data-suggestion]');
+      if (!suggestion) return;
+      const value = this.conditionSuggestions().find(item =>
+        item.id === suggestion.dataset.suggestion
+      )?.value;
+      const id = suggestion.closest('.hk-condition-row')?.dataset.conditionId;
+      if (!value || !id) return;
+      this.updateCondition(id, { expression: value }, true);
+      this.renderConditions();
+      setTimeout(() => {
+        const input = this.$conditions?.querySelector(
+          `[data-condition-id="${selectorValue(id)}"] .hk-condition-input`
+        );
+        input?.focus();
+        input?.setSelectionRange(input.value.length, input.value.length);
+      }, 0);
+    });
+    this.$conditions?.addEventListener('pointerdown', event => {
+      if (event.target.closest('.hk-suggestion')) event.preventDefault();
+    });
+    this.$conditions?.addEventListener('focusin', event => {
+      if (!event.target.matches('.hk-condition-input') || event.target.value.trim()) return;
+      const panel = event.target.closest('.hk-condition-row')?.querySelector('.hk-suggestions');
+      this.$conditions.querySelectorAll('.hk-suggestions').forEach(item => {
+        item.hidden = item !== panel;
+      });
+      if (panel) panel.hidden = false;
+    });
+
+    this.$testerInput?.addEventListener('input', event => {
+      this.stopTestWorker();
+      this.testValue = event.target.value;
+      this.testSubmitted = false;
+      this.testPending = false;
+      this.testError = '';
+      this.testMatchedConditions.clear();
+      this.$testerRun.disabled = !this.testValue.trim();
+      this.renderTestResult();
+    });
+    this.$testerInput?.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.runUrlTest();
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.closeTester(true);
+      }
+    });
+
+    this.$menu?.addEventListener('click', event => this.handleMenuClick(event));
+
+    document.addEventListener('input', event => {
+      if (event.target === this.$setRenameInput) {
+        this.renameDraft = event.target.value;
+      }
+    });
+    document.addEventListener('focusout', event => this.handleRenameBlur(event));
+    document.addEventListener('keydown', event => this.handleKeydown(event));
+    document.addEventListener('pointerdown', event => {
+      const path = event.composedPath();
+      this.$conditions?.querySelectorAll('.hk-suggestions').forEach(panel => {
+        if (!path.includes(panel.closest('.hk-condition-row'))) panel.hidden = true;
+      });
+    });
+    document.addEventListener('click', event => {
+      const path = event.composedPath();
+      if (path.includes(this.$menu) || path.includes(this.$setMenuBtn)) return;
+      if (this.menuOpen) {
+        this.menuOpen = false;
+        this.renderMenu();
+      }
+    });
+  }
+
+  openMenu() {
+    this.menuOpen = true;
+    this.renderMenu();
+    if (!this.$menu || !this.$setMenuBtn) return;
+    const rect = this.$setMenuBtn.getBoundingClientRect();
+    this.$menu.style.position = 'fixed';
+    this.$menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+    this.$menu.style.left = `${Math.max(8, Math.round(rect.right - 200))}px`;
+  }
+
+  async handleMenuClick(event) {
+    if (event.target.closest('button:disabled')) return;
+    if (event.target.closest('.hk-toggle-notes')) {
+      await this.setShowNotes(!this.showNotes);
+      return;
+    }
+    if (event.target.closest('.hk-rename-set')) {
+      this.beginRename();
+    } else if (event.target.closest('.hk-duplicate-set')) {
+      await this.duplicateSet(this.currentSet.id);
+    } else if (event.target.closest('.hk-reorder-set')) {
+      await this.startHeaderReorder(this.currentSet.id);
+    } else if (event.target.closest('.hk-delete-set')) {
+      await this.confirmAndDeleteSet(this.currentSet.id);
+    }
+  }
+
+  handleRenameBlur(event) {
+    if (event.target !== this.$setRenameInput) return;
+    const active = this.renamingSet;
+    setTimeout(() => {
+      if (!active || !this.renamingSet) return;
+      if (this.$setRename?.contains(document.activeElement)) return;
+      this.finishRename();
+    }, 0);
+  }
+
+  handleKeydown(event) {
+    if (event.target === this.$setRenameInput) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.finishRename();
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.cancelRename();
+        return;
+      }
+    }
+    if (event.key === 'Escape' && this.menuOpen) {
+      this.closeMenu();
+      this.$setMenuBtn?.focus();
+    } else if (event.key === 'Escape' && this.headerReorder?.drag) {
+      this.headerReorder.cancel();
+    } else if (event.key === 'Escape' && this.reordering) {
+      this.finishHeaderReorder();
+    } else if (event.key === 'Escape' && this.conditionsOpen) {
+      this.conditionsOpen = false;
+      this.closeTester(false);
+      this.renderConditions();
+    }
+  }
+
+  async setShowNotes(showNotes) {
+    this.syncHeadersFromDom();
+    const revision = ++this._notesRevision;
+    this.showNotes = showNotes;
+    this.notesError = '';
+    this.renderHeaders();
+    this.renderMenu();
+    try {
+      const response = await this.sendMessage({
+        action: 'setShowNotes', data: { showNotes }
+      });
+      if (!response?.success) throw new Error(t('notesPrefFailed'));
+      this._confirmedShowNotes = showNotes;
+    } catch (_) {
+      if (revision !== this._notesRevision) return;
+      this.syncHeadersFromDom();
+      this.showNotes = this._confirmedShowNotes;
+      this.notesError = t('notesPrefFailed');
+      this.renderHeaders();
+      this.renderMenu();
+    }
+  }
+
+  async startHeaderReorder(id) {
+    await this.selectSet(id);
+    if (this.currentSet?.id !== id || this.currentSet.headers.length < 2
+      || this.ui.paused) return;
+    this.syncHeadersFromDom();
+    this.reordering = true;
+    this.orderHistory = [];
+    this.closeMenu();
+    this.renderHeaders();
+    this.$headers?.querySelector('.hk-header-grip')?.focus();
+  }
+
+  finishHeaderReorder() {
+    this.reordering = false;
+    this.orderHistory = [];
+    this.renderHeaders();
+    this.$setMenuBtn?.focus();
+  }
+
+  moveHeader(id, destination) {
+    if (!this.reordering || this.ui.paused) return;
+    this.syncHeadersFromDom();
+    const ids = this.currentSet.headers.map(header => header.id);
+    const from = ids.indexOf(id);
+    const to = Math.max(0, Math.min(ids.length - 1, destination));
+    if (from < 0 || from === to) return;
+    this.orderHistory.push([...ids]);
+    ids.splice(from, 1);
+    ids.splice(to, 0, id);
+    this.saveHeaderOrder(ids, id);
+    const announcement = document.getElementById('headerAnnouncement');
+    if (announcement) announcement.textContent = t('headerMoved', [to + 1, ids.length]);
+  }
+
+  undoHeaderOrder() {
+    if (!this.reordering || this.ui.paused) return;
+    this.syncHeadersFromDom();
+    const ids = this.orderHistory.pop();
+    if (ids) this.saveHeaderOrder(ids);
+  }
+
+  saveHeaderOrder(ids, focusId) {
+    const setId = this.currentSet.id;
+    const previous = this.currentSet.headers.map(header => header.id);
+    const applyOrder = order => {
+      const headers = this.currentSet.headers;
+      const byId = new Map(headers.map(header => [header.id, header]));
+      this.currentSet.headers = [
+        ...order.map(id => byId.get(id)).filter(Boolean),
+        ...headers.filter(header => !order.includes(header.id))
+      ];
+    };
+    applyOrder(ids);
+    if (this.$headerStatus) this.$headerStatus.textContent = '';
+    this.renderHeaders();
+    if (focusId) {
+      this.$headers?.querySelector(
+        `[data-header-id="${selectorValue(focusId)}"] .hk-header-grip`
+      )?.focus();
+    }
+    const mutation = this.persistSet(this.currentSet);
+    const revision = this.currentRevision(setId);
+    mutation.then(response => {
+      if (response?.success || this.currentSet.id !== setId
+        || this.currentRevision(setId) !== revision) return;
+      applyOrder(previous);
+      this.orderHistory = [];
+      this.renderHeaders();
+      if (this.$headerStatus) this.$headerStatus.textContent = t('orderSaveFailed');
+    });
+  }
+
+  syncHeadersFromDom() {
+    if (!this.$headers || !this.currentSet) return;
+    const rows = [...this.$headers.querySelectorAll('.hk-header-row')];
+    if (!rows.length) return;
+    const existing = new Map(this.currentSet.headers.map(header => [header.id, header]));
+    this.currentSet.headers = rows.map(row => {
+      const previous = existing.get(row.dataset.headerId);
+      return {
+        ...previous,
+        id: row.dataset.headerId,
+        name: row.querySelector('.hk-name')?.value || '',
+        value: row.querySelector('.hk-value')?.value || '',
+        note: row.querySelector('.hk-note')?.value ?? previous?.note ?? '',
+        enabled: !!row.querySelector('.hk-toggle')?.checked
+      };
+    });
+  }
+
+  addHeader() {
+    if (this.ui.paused) return;
+    this.syncHeadersFromDom();
+    const headers = this.currentSet.headers;
+    headers.push({ name: '', value: '', enabled: true, direction: 'request' });
+    this.currentSet.headers = headers;
+    this._pendingHeaderFocus = this.currentSet.headers[headers.length - 1].id;
+    this.renderHeaders();
+    this.persistSet(this.currentSet);
+  }
+
+  deleteHeader(id) {
+    if (!id || this.ui.paused) return;
+    this.syncHeadersFromDom();
+    this.orderHistory = [];
+    this.currentSet.headers = this.currentSet.headers.filter(header => header.id !== id);
+    this.ensureHeaderInput(this.currentSet);
+    this.renderHeaders();
+    this.persistSet(this.currentSet);
+  }
+
+  addCondition() {
+    if (this.ui.paused) return;
+    if ((this.currentSet.conditions?.length || 0) >= RequestFilterLimits.MAX_FILTERS_PER_PROFILE) {
+      return;
+    }
+    const conditions = this.currentSet.conditions || [];
+    conditions.push(normalizeRequestMatch({ expression: '', enabled: true }));
+    this.currentSet.conditions = conditions;
+    this.conditionsOpen = true;
+    this.testerOpen = false;
+    this.testValue = '';
+    this.testSubmitted = false;
+    this._pendingConditionFocus = this.currentSet.conditions[conditions.length - 1].id;
+    this.renderConditions();
+    this.persistSet(this.currentSet);
+  }
+
+  updateCondition(id, changes, touched = false) {
+    if (!id || this.ui.paused) return;
+    const conditions = (this.currentSet.conditions || []).map(condition =>
+      condition.id === id ? normalizeRequestMatch({ ...condition, ...changes }) : condition
+    );
+    this.currentSet.conditions = conditions;
+    if (touched) this.touchedConditions.add(id);
+    this.testSubmitted = false;
+    this.updateHeaderOverrideWarnings();
+    this.persistSet(this.currentSet);
+  }
+
+  deleteCondition(id) {
+    if (!id || this.ui.paused) return;
+    this.currentSet.conditions = (this.currentSet.conditions || [])
+      .filter(condition => condition.id !== id);
+    this.touchedConditions.delete(id);
+    this.testSubmitted = false;
+    if (!this.currentSet.conditions.length) {
+      this.conditionsOpen = false;
+      this.closeTester(false);
+    }
+    this.renderConditions();
+    this.persistSet(this.currentSet);
+  }
+
+  updateSummaryOnly() {
+    if (!this.$conditionsSummary) return;
+    const value = this.$conditionsSummary.querySelector('.hk-cond-value');
+    if (value) value.textContent = summaryText(this);
+    const tag = this.$conditionsSummary.querySelector('.hk-tag');
+    if (tag) tag.outerHTML = conditionTag(this);
+  }
+
+  conditionSuggestions() {
+    if (!this.currentTabUrl) return [];
+    const items = [{
+      id: 'host',
+      label: t('currentHost'),
+      value: this.currentTabHost
+    }];
+    if (this.currentTabRoot) {
+      items.push({
+        id: 'domain',
+        label: t('domainAndSubdomains'),
+        value: `*.${this.currentTabRoot}`
+      });
+    }
+    items.push({
+      id: 'prefix',
+      label: t('currentUrlPrefix'),
+      value: `${this.currentTabUrl}*`
+    });
+    return items;
+  }
+
+  findOverriding(setId, header) {
+    return findOverridingSet(this.sets, setId, header);
+  }
+
+  updateHeaderOverrideWarnings() {
+    if (!this.$headers || !this.currentSet) return;
+    this.currentSet.headers.forEach(header => {
+      const warning = this.$headers.querySelector(
+        `[data-header-id="${selectorValue(header.id)}"] .hk-override`
+      );
+      if (!warning) return;
+      const overriding = this.findOverriding(this.currentSet.id, header);
+      warning.closest('.hk-header-row')?.classList.toggle('is-overridden', !!overriding);
+      warning.hidden = !overriding;
+      warning.textContent = overriding
+        ? t('overriddenBy', overriding.name)
+        : '';
+    });
+  }
+
+  normalizedTestUrl(value) {
+    const candidate = String(value || '').trim();
+    if (!candidate
+      || candidate.length > RequestFilterLimits.MAX_TEST_URL_LENGTH
+      || /\s/.test(candidate)) return null;
+    const withProtocol = /^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)
+      ? candidate
+      : `https://${candidate}`;
+    try {
+      const url = new URL(withProtocol);
+      return /^https?:$/.test(url.protocol) && url.hostname ? url.href : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  validTestUrl(value) {
+    return !!this.normalizedTestUrl(value);
+  }
+
+  stopTestWorker() {
+    if (this._testTimer) {
+      clearTimeout(this._testTimer);
+      this._testTimer = null;
+    }
+    this._testWorker?.terminate();
+    this._testWorker = null;
+  }
+
+  runTestSynchronously(testUrl) {
+    const active = activeConditions(this.currentSet.conditions);
+    if (active.some(condition => condition.effectiveType === 'regex')) {
+      this.testPending = false;
+      this.testError = t('regexTestingUnavailable');
+      this.renderConditions();
+      return;
+    }
+    this.testMatchedConditions = new Set(
+      (this.currentSet.conditions || [])
+        .filter(condition => requestMatchMatchesUrl(condition, testUrl))
+        .map(condition => condition.id)
+    );
+    this.testPending = false;
+    this.renderConditions();
+  }
+
+  markTestTimeout(conditionId) {
+    const reason = t('filterTooComplex');
+    if (conditionId) {
+      this.currentSet.conditions = (this.currentSet.conditions || []).map(condition =>
+        condition.id === conditionId
+          ? normalizeRequestMatch({ ...condition, runtimeValidationReason: reason })
+          : condition
+      );
+      this.touchedConditions.add(conditionId);
+      this.persistSet(this.currentSet);
+    }
+    this.testPending = false;
+    this.testError = reason;
+    this.renderConditions();
+  }
+
+  runUrlTest() {
+    if (!this.testerOpen || !this.testValue.trim()) return;
+    this.stopTestWorker();
+    this.testSubmitted = true;
+    this.testPending = false;
+    this.testError = '';
+    this.testMatchedConditions.clear();
+
+    const testUrl = this.normalizedTestUrl(this.testValue);
+    if (!testUrl) {
+      this.renderConditions();
+      return;
+    }
+    if (!activeConditions(this.currentSet.conditions).length) {
+      this.renderConditions();
+      return;
+    }
+
+    const WorkerClass = globalThis.Worker;
+    const workerUrl = globalThis.chrome?.runtime?.getURL?.('worker.js');
+    if (typeof WorkerClass !== 'function' || !workerUrl) {
+      this.runTestSynchronously(testUrl);
+      return;
+    }
+
+    const runId = ++this._testRunId;
+    let activeConditionId = null;
+    try {
+      this._testWorker = new WorkerClass(workerUrl);
+    } catch (_) {
+      this.runTestSynchronously(testUrl);
+      return;
+    }
+
+    this.testPending = true;
+    this._testWorker.onmessage = event => {
+      const message = event.data || {};
+      if (message.runId !== runId) return;
+      if (message.type === 'started') {
+        activeConditionId = message.filterId;
+        if (this._testTimer) clearTimeout(this._testTimer);
+        this._testTimer = setTimeout(() => {
+          const timedOut = activeConditionId;
+          this.stopTestWorker();
+          this.markTestTimeout(timedOut);
+        }, RequestFilterLimits.REGEX_TEST_TIMEOUT_MS);
+        return;
+      }
+      if (message.type === 'result') {
+        if (this._testTimer) {
+          clearTimeout(this._testTimer);
+          this._testTimer = null;
+        }
+        if (message.matches) this.testMatchedConditions.add(message.filterId);
+        activeConditionId = null;
+        return;
+      }
+      if (message.type === 'done') {
+        this.stopTestWorker();
+        this.testPending = false;
+        this.renderConditions();
+      }
+    };
+    this._testWorker.onerror = () => {
+      this.stopTestWorker();
+      this.markTestTimeout(activeConditionId);
+    };
+    this._testWorker.postMessage({
+      runId,
+      candidateUrl: testUrl,
+      filters: this.currentSet.conditions
+    });
+    this.renderConditions();
+  }
+
+  renderTestResult() {
+    if (!this.$testerResult || !this.$testerInput) return;
+    this.$testerResult.className = 'hk-tester-result';
+    this.$testerInput.setAttribute('aria-invalid', 'false');
+    if (!this.testSubmitted) {
+      this.$testerResult.hidden = true;
+      this.$testerResult.innerHTML = '';
+      return;
+    }
+    this.$testerResult.hidden = false;
+    if (this.testPending) {
+      this.$testerResult.textContent = t('testing');
+      return;
+    }
+    if (this.testError) {
+      this.$testerResult.classList.add('is-miss');
+      this.$testerResult.textContent = this.testError;
+      return;
+    }
+    if (this.testValue.trim().length > RequestFilterLimits.MAX_TEST_URL_LENGTH) {
+      this.$testerInput.setAttribute('aria-invalid', 'true');
+      this.$testerResult.textContent = t('testUrlTooLong', RequestFilterLimits.MAX_TEST_URL_LENGTH);
+      return;
+    }
+    if (!this.validTestUrl(this.testValue)) {
+      this.$testerInput.setAttribute('aria-invalid', 'true');
+      this.$testerResult.textContent = t('enterValidUrl');
+      return;
+    }
+    if (!activeConditions(this.currentSet.conditions).length) {
+      this.$testerResult.classList.add('is-match');
+      this.$testerResult.textContent = t('matchesAllRequests');
+      return;
+    }
+    const count = this.testMatchedConditions.size;
+    this.$testerResult.classList.add(count ? 'is-match' : 'is-miss');
+    this.$testerResult.textContent = count
+      ? (count === 1 ? t('matchedByOne') : t('matchedByMany', count))
+      : t('noRuleMatches');
+  }
+
+  closeTester(focusButton) {
+    this.stopTestWorker();
+    this.testerOpen = false;
+    this.testValue = '';
+    this.testSubmitted = false;
+    this.testPending = false;
+    this.testError = '';
+    this.testMatchedConditions.clear();
+    if (this.$tester) this.$tester.hidden = true;
+    if (this.$testUrl && this.currentSet?.conditions.length && this.conditionsOpen) {
+      this.$testUrl.hidden = false;
+      this.$testUrl.setAttribute('aria-expanded', 'false');
+    }
+    if (focusButton) setTimeout(() => this.$testUrl?.focus(), 0);
+  }
+
+  resetSetView() {
+    this.reordering = false;
+    this.orderHistory = [];
+    this.headerReorder?.cancel();
+    if (this.$headerStatus) this.$headerStatus.textContent = '';
+    this.conditionsOpen = false;
+    this.closeTester(false);
+    this.touchedConditions.clear();
+  }
+
+  closeMenu() {
+    this.menuOpen = false;
+    this.renderMenu();
+  }
+
+  async selectSet(id) {
+    if (!id || id === this.selectedSetId) {
+      this.closeMenu();
+      return;
+    }
+    try {
+      const response = await this.sendMessage({
+        action: 'selectSet',
+        data: { id }
+      });
+      if (response?.success && response.data?.sets) {
+        this.applySetState(response.data);
+      } else {
+        this.selectedSetId = id;
+        this.currentSet = this.sets.find(set => set.id === id) || this.currentSet;
+      }
+      this.resetSetView();
+      this.closeMenu();
+      this.render();
+    } catch (error) {
+      console.warn(error?.message || 'Could not select set');
+    }
+  }
+
+  beginRename() {
+    if (!this.currentSet) return;
+    this.renamingSet = true;
+    this.renameDraft = this.currentSet.name;
+    this.closeMenu();
+    this.renderChips();
+    setTimeout(() => {
+      this.$setRenameInput?.focus();
+      this.$setRenameInput?.select();
+    }, 0);
+  }
+
+  finishRename() {
+    if (!this.renamingSet || !this.currentSet) return;
+    const nextName = this.renameDraft.trim();
+    const changed = !!nextName && nextName !== this.currentSet.name;
+    if (changed) this.currentSet.name = nextName;
+    this.renamingSet = false;
+    this.renameDraft = '';
+    this.renderChips();
+    if (changed) this.persistSet(this.currentSet);
+  }
+
+  cancelRename() {
+    this.renamingSet = false;
+    this.renameDraft = '';
+    this.renderChips();
+  }
+
+  async createSet() {
+    try {
+      const response = await this.sendMessage({ action: 'createSet' });
+      if (!response?.success) throw new Error(response?.error || 'Не удалось создать набор');
+      await this.refreshSetState();
+      this.resetSetView();
+      this.render();
+      this.beginRename();
+    } catch (error) {
+      console.warn(error?.message || 'Не удалось создать набор');
+    }
+  }
+
+  async duplicateSet(id) {
+    try {
+      const response = await this.sendMessage({
+        action: 'duplicateSet',
+        data: { id }
+      });
+      if (!response?.success) throw new Error(response?.error || 'Не удалось дублировать набор');
+      await this.refreshSetState();
+      this.resetSetView();
+      this.render();
+      this.beginRename();
+    } catch (error) {
+      console.warn(error?.message || 'Не удалось дублировать набор');
+    }
+  }
+
+  async confirmAndDeleteSet(id) {
+    const set = this.sets.find(item => item.id === id);
+    if (!set) return;
+    const hasContent = (set.conditions || []).length
+      || set.headers.some(header =>
+        String(header.name || '').trim() || String(header.value || '').trim()
+        || String(header.note || '').trim()
+      );
+    if (hasContent) {
+      const confirmed = await this.confirmDialog({
+        title: t('deleteDialogTitle', set.name),
+        body: set.active ? t('deleteDialogBodyActive') : t('deleteDialogBody')
+      });
+      if (!confirmed) return;
+    }
+    try {
+      const response = await this.sendMessage({
+        action: 'deleteSet',
+        data: { id }
+      });
+      if (!response?.success) throw new Error(response?.error || 'Не удалось удалить набор');
+      if (response.data?.state) {
+        this.applySetState(response.data.state);
+      } else {
+        await this.refreshSetState();
+      }
+      this.resetSetView();
+      this.closeMenu();
+      this.render();
+    } catch (error) {
+      console.warn(error?.message || 'Не удалось удалить набор');
+    }
+  }
+
+  async toggleSet(id, active) {
+    const set = this.sets.find(item => item.id === id);
+    if (!set) return;
+    const previous = set.active;
+    set.active = !!active;
+    if (!active && id === this.selectedSetId) {
+      this.reordering = false;
+      this.orderHistory = [];
+      this.conditionsOpen = false;
+      this.closeTester(false);
+    }
+    const revision = this.nextRevision(id);
+    this.render();
+
+    const mutation = Promise.resolve(this.sendMessage({
+      action: 'toggleSet',
+      data: { id, enabled: !!active }
+    })).then(response => {
+      if (revision !== this.currentRevision(id)) return response;
+      if (response?.success) {
+        this.replaceSet(response.data);
+      } else {
+        set.active = previous;
+        console.warn(response?.error || 'Не удалось переключить набор');
+      }
+      this.render();
+      return response;
+    }).catch(error => {
+      if (revision === this.currentRevision(id)) {
+        set.active = previous;
+        this.render();
+      }
+      console.warn(error?.message || 'Не удалось переключить набор');
+    });
+    this._lastMutationPromise = mutation;
+    await mutation;
+  }
+
+  exportSetJson() {
+    if (!this.currentSet) return false;
+    const text = serializeSet(this.currentSet);
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = exportFileName(this.currentSet.name);
+    link.hidden = true;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL?.(url), 0);
+    if (this.$headerStatus) this.$headerStatus.textContent = t('exported');
+    this.showButtonFeedback(this.$export, t('exported'), true);
+    return true;
+  }
+
+  async importSetText(text) {
+    const set = parseSetFile(text);
+    const response = await this.sendMessage({
+      action: 'importSet',
+      data: this.setSnapshot(set)
+    });
+    if (!response?.success) {
+      throw new Error(response?.error || t('importFailed'));
+    }
+    await this.refreshSetState();
+    this.resetSetView();
+    this.closeMenu();
+    this.render();
+    return response.data;
+  }
+
+  handleImportFile(event) {
+    const input = event.target;
+    const file = input?.files?.[0];
+    if (input) input.value = '';
+    if (!file) return;
+    const fail = error => {
+      const message = error?.message || t('importFailed');
+      console.warn(message);
+      if (this.$headerStatus) this.$headerStatus.textContent = message;
+      this.showButtonFeedback(this.$import, t('importFailed'), false);
+    };
+    Promise.resolve()
+      .then(() => typeof file.text === 'function'
+        ? file.text()
+        : new Response(file).text())
+      .then(text => this.importSetText(text))
+      .then(() => {
+        if (this.$headerStatus) this.$headerStatus.textContent = t('imported');
+        this.showButtonFeedback(this.$import, t('imported'), true);
+      })
+      .catch(fail);
+  }
+
+  setSnapshot(set) {
+    return {
+      ...set.toJSON(),
+      enabled: set.active,
+      headers: clone(set.headers),
+      conditions: clone(set.conditions)
+    };
+  }
+
+  persistCurrentState() {
+    this.syncHeadersFromDom();
+    const previousActive = this.currentSet.active;
+    if (!previousActive && hasEffectiveHeaders(this.currentSet.headers)) {
+      this.currentSet.active = true;
+    }
+    this.updateControlsUI();
+    return this.persistSet(this.currentSet, previousActive);
+  }
+
+  persistSet(set, previousActive = set.active) {
+    const id = set.id;
+    const snapshot = this.setSnapshot(set);
+    const revision = this.nextRevision(id);
+    const mutation = Promise.resolve(this.sendMessage({
+      action: 'updateSet',
+      data: { id, config: snapshot }
+    })).then(response => {
+      if (revision !== this.currentRevision(id)) return response;
+      if (response?.success) {
+        this.replaceSet(response.data);
+      } else {
+        set.active = previousActive;
+        console.warn(response?.error || 'Не удалось сохранить набор');
+      }
+      this.updateControlsUI();
+      return response;
+    }).catch(error => {
+      if (revision === this.currentRevision(id)) {
+        set.active = previousActive;
+        this.updateControlsUI();
+      }
+      console.warn(error?.message || 'Не удалось сохранить набор');
+    });
+    this._lastMutationPromise = mutation;
+    return mutation;
+  }
+
+  replaceSet(data) {
+    if (!data?.id) return;
+    const set = new HeaderSet(data);
+    const index = this.sets.findIndex(item => item.id === set.id);
+    if (index === -1) {
+      this.sets.push(set);
+    } else {
+      this.sets[index] = set;
+    }
+    if (this.selectedSetId === set.id) this.currentSet = set;
+    this.ui = uiState(this.currentSet);
+  }
+
+  nextRevision(id) {
+    const revision = (this._setRevisions.get(id) || 0) + 1;
+    this._setRevisions.set(id, revision);
+    return revision;
+  }
+
+  currentRevision(id) {
+    return this._setRevisions.get(id) || 0;
+  }
+
+  showButtonFeedback(button, message, success) {
+    if (!button) return;
+    const original = button.dataset.feedbackOriginal || button.innerHTML;
+    button.dataset.feedbackOriginal = original;
+    clearTimeout(button._feedbackTimer);
+    button.innerHTML = `${success ? ICON.copyCheck : ICON.cross}<span>${this.escape(message)}</span>`;
+    button._feedbackTimer = setTimeout(() => {
+      button.innerHTML = original;
+      delete button.dataset.feedbackOriginal;
+    }, 1200);
+  }
+
+  confirmDialog({ title, body }) {
+    return new Promise(resolve => {
+      const overlay = document.createElement('div');
+      overlay.className = 'hk-overlay';
+      overlay.innerHTML = `
+        <div class="hk-modal" role="alertdialog" aria-modal="true">
+          <h2>${this.escape(title)}</h2>
+          <p>${this.escape(body)}</p>
+          <div class="hk-modal-actions">
+            <button class="hk-modal-button" data-action="cancel" type="button">${t('cancel')}</button>
+            <button class="hk-modal-button is-danger" data-action="confirm" type="button">${t('confirmDelete')}</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+      const finish = value => {
+        overlay.remove();
+        resolve(value);
+      };
+      overlay.addEventListener('click', event => {
+        if (event.target === overlay) return finish(false);
+        const action = event.target.closest('[data-action]')?.dataset.action;
+        if (action) finish(action === 'confirm');
+      });
+      overlay.addEventListener('keydown', event => {
+        if (event.key === 'Escape') finish(false);
+      });
+      setTimeout(() => overlay.querySelector('[data-action="confirm"]')?.focus(), 0);
+    });
+  }
+}
