@@ -235,7 +235,7 @@ export function renderConditionRows(app) {
           autocomplete="off" ${ui.paused ? 'disabled' : ''}>
         <button class="hk-remove hk-remove-condition" type="button"
           aria-label="${app.escape(t('deleteCondition'))}" title="${app.escape(t('delete'))}"
-          ${ui.paused ? 'disabled' : ''}>${app.ICON.x}</button>
+          ${ui.paused ? 'disabled' : ''}>${app.ICON.trash}</button>
         <div class="hk-condition-error" id="${errorId}" ${errorReason ? '' : 'hidden'}>${
   app.escape(errorReason)
 }</div>

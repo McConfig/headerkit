@@ -7,7 +7,7 @@ const path = require('path');
 
 async function run() {
   const sharp = require('sharp');
-  const sizes = [16, 32, 48, 128];
+  const sizes = [16, 32, 48, 64, 128, 256];
   const baseSvgPath = path.resolve(__dirname, '..', 'src', 'assets', 'icons', 'icon.svg');
   const outDir = path.resolve(__dirname, '..', 'src', 'assets', 'icons');
 

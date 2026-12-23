@@ -1,11 +1,12 @@
 /*
  * Стили попапа HeaderKit.
  *
- * Цвета заданы токенами --hk-*. Светлая тема по умолчанию, тёмная
- * подключается через prefers-color-scheme. Префикс классов hk-.
+ * Цвета заданы токенами --hk-*. По умолчанию тема следует системной
+ * (prefers-color-scheme), а атрибут data-theme на :root включает явную
+ * светлую или тёмную. Префикс классов hk-.
  */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   --hk-bg: #f6f7f8;
   --hk-panel: #ffffff;
@@ -24,7 +25,8 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --hk-bg: #151a18;
     --hk-panel: #1c2320;
     --hk-text: #edf2ef;
@@ -39,6 +41,25 @@
     --hk-warn: #f0b46b;
     --hk-shadow: 0 14px 32px rgba(0, 0, 0, 0.5);
   }
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --hk-bg: #151a18;
+  --hk-panel: #1c2320;
+  --hk-text: #edf2ef;
+  --hk-muted: #9ba9a2;
+  --hk-line: #2b3531;
+  --hk-line-strong: #3a4842;
+  --hk-accent: #34c46a;
+  --hk-accent-text: #05150c;
+  --hk-accent-soft: rgba(52, 196, 106, 0.14);
+  --hk-danger: #ff8b7d;
+  --hk-danger-soft: rgba(255, 139, 125, 0.12);
+  --hk-warn: #f0b46b;
+  --hk-shadow: 0 14px 32px rgba(0, 0, 0, 0.5);
 }
 
 * { box-sizing: border-box; }
@@ -133,6 +154,12 @@ body {
 .hk-tool:disabled { opacity: 0.5; cursor: default; }
 
 .hk-pause[data-enabled="true"] { color: var(--hk-muted); }
+
+.hk-theme-toggle {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+}
 
 .hk-icon { width: 13px; height: 13px; }
 
@@ -953,3 +980,317 @@ body {
 .hk-import-conflict-name { font-weight: 650; overflow-wrap: anywhere; }
 
 .hk-import-conflicts .hk-modal-actions { margin-top: 12px; }
+
+/* Вкладки разделов */
+
+.hk-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 12px 0;
+  border-bottom: 1px solid var(--hk-line);
+  background: var(--hk-panel);
+}
+
+.hk-tab {
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--hk-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hk-tab:hover { color: var(--hk-text); }
+.hk-tab.is-active {
+  color: var(--hk-text);
+  border-bottom-color: var(--hk-accent);
+}
+
+/* Мета заголовка: направление и операция */
+
+.hk-header-row {
+  grid-template-columns: auto auto 1fr 1fr auto auto;
+  grid-template-areas: "grip toggle name value expand remove";
+  row-gap: 4px;
+}
+
+.hk-header-row.is-collapsed .hk-header-meta { display: none; }
+.hk-header-row:not(.has-message) .hk-header-messages { display: none; }
+
+.hk-header-expand {
+  grid-area: expand;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--hk-muted);
+  cursor: pointer;
+}
+
+.hk-header-expand:hover { border-color: var(--hk-line); background: var(--hk-bg); }
+.hk-header-expand[aria-expanded="true"] { color: var(--hk-accent); }
+.hk-header-expand svg { transition: transform 0.15s ease; }
+.hk-header-expand[aria-expanded="true"] svg { transform: rotate(180deg); }
+.hk-header-expand:disabled { opacity: 0.3; cursor: default; }
+
+.hk-header-meta {
+  grid-column: 3 / 5;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.hk-select {
+  padding-right: 4px;
+  font-size: 11.5px;
+}
+
+.hk-header-meta .hk-direction,
+.hk-header-meta .hk-operation {
+  width: 100%;
+  min-width: 0;
+}
+
+.hk-header-messages {
+  grid-column: 3 / 6;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hk-note {
+  grid-row: auto;
+  grid-column: 3 / 6;
+}
+
+.hk-header-messages .hk-override { grid-area: auto; }
+.hk-op-error {
+  font-size: 11.5px;
+  color: var(--hk-danger);
+}
+.hk-op-error[hidden] { display: none; }
+
+/* Разделы редиректов, Cookie и CSP */
+
+.hk-extras { display: flex; flex-direction: column; gap: 8px; }
+
+.hk-extras-list { display: flex; flex-direction: column; gap: 6px; }
+
+.hk-extras-empty,
+.hk-extras-hint {
+  font-size: 11.5px;
+  color: var(--hk-muted);
+}
+
+.hk-item-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--hk-line);
+  border-radius: var(--hk-radius);
+  background: var(--hk-panel);
+}
+
+.hk-item-row.is-invalid { border-color: var(--hk-danger); }
+
+.hk-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hk-item-title { flex: 1; font-size: 12px; font-weight: 650; }
+
+.hk-item-row .hk-remove { width: 24px; height: 24px; }
+
+.hk-item-note {
+  height: 26px;
+  border-style: dashed;
+  color: var(--hk-muted);
+  font-size: 12px;
+}
+
+.hk-item-condition {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.hk-item-error {
+  font-size: 11.5px;
+  color: var(--hk-danger);
+}
+
+.hk-cookie-main { display: flex; gap: 6px; }
+.hk-cookie-main .hk-input { flex: 1; min-width: 0; }
+.hk-cookie-main .hk-cookie-direction { flex: 1.4; }
+.hk-cookie-main .hk-cookie-operation { flex: 0.8; }
+
+.hk-cookie-attrs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.hk-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--hk-muted);
+}
+
+.hk-cookie-flags {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--hk-text);
+}
+
+.hk-cookie-flags label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hk-csp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.hk-csp-directive-field {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--hk-muted);
+}
+
+.hk-csp-directive-field .hk-input {
+  height: 26px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.hk-csp-extra {
+  height: auto;
+  min-height: 46px;
+  padding: 5px 8px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.hk-csp-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 7px;
+  background: var(--hk-bg);
+}
+
+.hk-csp-preview-label { font-size: 11px; color: var(--hk-muted); }
+
+.hk-csp-preview-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
+.hk-item-constraints {
+  font-size: 11.5px;
+  color: var(--hk-muted);
+}
+
+.hk-item-constraints summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.hk-item-constraint-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.hk-item-constraint-grid .hk-select,
+.hk-item-constraint-grid select.hk-input { height: 26px; font-size: 11.5px; }
+
+
+/* Динамические значения и пресеты */
+
+.hk-header-dynamic {
+  grid-column: 3 / 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--hk-muted);
+}
+
+.hk-dynamic-value {
+  min-width: 0;
+  color: var(--hk-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.hk-refresh-dynamic {
+  padding: 0;
+  font-size: 11px;
+}
+
+.hk-presets-modal { max-width: 390px; }
+
+.hk-preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 55vh;
+  margin-bottom: 12px;
+  overflow-y: auto;
+}
+
+.hk-preset-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--hk-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--hk-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hk-preset-item:hover,
+.hk-preset-item:focus-visible {
+  border-color: var(--hk-accent);
+  background: var(--hk-accent-soft);
+  outline: none;
+}
+
+.hk-preset-title { font-size: 12.5px; font-weight: 650; }
+.hk-preset-desc { font-size: 11.5px; color: var(--hk-muted); }

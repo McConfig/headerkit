@@ -11,6 +11,11 @@ import {
   requestMatchMatchesUrl
 } from './conditions.js';
 import { ValidationUtils } from './validation.js';
+import { normalizeHeaderOperation } from './operations.js';
+import { normalizeRedirect } from './redirects.js';
+import { normalizeCookie, cookieToHeaderAction } from './cookies.js';
+import { normalizeCsp, cspToHeaderAction } from './csp.js';
+import { resolveDynamicValue } from './dynamicValues.js';
 
 export function testConditionKey(setId, conditionId) {
   return `${setId}::${conditionId}`;
@@ -26,22 +31,34 @@ function isActiveTestCondition(condition) {
 export function collectTestJobs(sets = []) {
   const jobs = [];
   const autoFireSetIds = new Set();
+  const seen = new Set();
+  const addJob = (setId, condition) => {
+    const key = testConditionKey(setId, condition.id);
+    if (seen.has(key)) return;
+    seen.add(key);
+    jobs.push({ key, setId, condition });
+  };
   for (const set of sets) {
     if (set?.active !== true) continue;
     const active = (set.conditions || [])
       .map(condition => normalizeRequestMatch(condition))
       .filter(isActiveTestCondition);
-    if (!active.length) {
-      autoFireSetIds.add(set.id);
-      continue;
-    }
-    for (const condition of active) {
-      jobs.push({
-        key: testConditionKey(set.id, condition.id),
-        setId: set.id,
-        condition
-      });
-    }
+    if (!active.length) autoFireSetIds.add(set.id);
+    active.forEach(condition => addJob(set.id, condition));
+    const items = [
+      ...(set.redirects || []),
+      ...(set.cookies || []),
+      ...(set.csp || [])
+    ];
+    items.forEach(item => {
+      if (item?.enabled === false) return;
+      const condition = item?.condition
+        ? normalizeRequestMatch(item.condition)
+        : null;
+      if (condition && isActiveTestCondition(condition)) {
+        addJob(set.id, condition);
+      }
+    });
   }
   return { jobs, autoFireSetIds };
 }
@@ -55,19 +72,47 @@ function effectiveSetHeaders(set) {
   for (const header of set?.headers || []) {
     if (header?.enabled === false) continue;
     const name = String(header.name || '').trim();
-    const value = String(header.value ?? '');
+    const value = resolveDynamicValue(header.value ?? '');
     if (ValidationUtils.validateHeaderName(name).length) continue;
     if (ValidationUtils.validateHeaderValue(value).length) continue;
     const direction = header.direction === 'response' ? 'response' : 'request';
+    const operation = normalizeHeaderOperation(header.operation);
     const key = `${direction}::${name.toLowerCase()}`;
     byKey.set(key, {
       name,
-      value,
+      value: operation === 'remove' ? '' : value,
       direction,
-      operation: header.operation || 'set'
+      operation
     });
   }
   return [...byKey.values()];
+}
+
+function itemMatches(setId, item, matchedKeys) {
+  if (!item || item.enabled === false) return false;
+  if (!item.condition) return true;
+  const condition = normalizeRequestMatch(item.condition);
+  if (!isActiveTestCondition(condition)) return true;
+  return matchedKeys.has(testConditionKey(setId, condition.id));
+}
+
+function matchedSetItems(set, matchedKeys) {
+  const redirects = (set.redirects || [])
+    .map(normalizeRedirect)
+    .filter(item => item.enabled !== false
+      && itemMatches(set.id, item, matchedKeys)
+      && !!item.target);
+  const cookies = (set.cookies || [])
+    .map(normalizeCookie)
+    .filter(item => itemMatches(set.id, item, matchedKeys))
+    .map(item => ({ cookie: item, action: cookieToHeaderAction(item) }))
+    .filter(item => item.action);
+  const csp = (set.csp || [])
+    .map(normalizeCsp)
+    .filter(item => itemMatches(set.id, item, matchedKeys))
+    .map(item => ({ rule: item, action: cspToHeaderAction(item) }))
+    .filter(item => item.action);
+  return { redirects, cookies, csp };
 }
 
 export function buildTestResult(sets = [], {
@@ -92,6 +137,10 @@ export function buildTestResult(sets = [], {
       );
       fires = matchedConditions.length > 0;
     }
+    const items = matchedSetItems(set, matchedKeys);
+    if (items.redirects.length || items.cookies.length || items.csp.length) {
+      fires = true;
+    }
     if (!fires) return;
     matchedCount += matchedConditions.length;
     firedSets.push({
@@ -99,34 +148,52 @@ export function buildTestResult(sets = [], {
       name: set.name,
       order,
       matchedConditions,
-      headers: effectiveSetHeaders(set)
+      headers: effectiveSetHeaders(set),
+      redirects: items.redirects,
+      cookies: items.cookies,
+      csp: items.csp
     });
   });
 
   const finalByKey = new Map();
   const conflicts = [];
-  firedSets.forEach(firedSet => {
-    firedSet.headers.forEach(header => {
-      const key = `${header.direction}::${header.name.toLowerCase()}`;
-      const previous = finalByKey.get(key);
-      if (previous && previous.value !== header.value) {
-        conflicts.push({
-          name: header.name,
-          direction: header.direction,
-          previousSetId: previous.setId,
-          previousSetName: previous.setName,
-          previousValue: previous.value,
-          winnerSetId: firedSet.id,
-          winnerSetName: firedSet.name,
-          winnerValue: header.value
-        });
-      }
-      finalByKey.set(key, {
-        ...header,
-        setId: firedSet.id,
-        setName: firedSet.name
+  const applyHeader = (firedSet, header, source) => {
+    const key = `${header.direction}::${header.name.toLowerCase()}`;
+    const previous = finalByKey.get(key);
+    if (previous && previous.value !== header.value
+      && previous.operation !== 'remove' && header.operation !== 'remove') {
+      conflicts.push({
+        name: header.name,
+        direction: header.direction,
+        previousSetId: previous.setId,
+        previousSetName: previous.setName,
+        previousValue: previous.value,
+        winnerSetId: firedSet.id,
+        winnerSetName: firedSet.name,
+        winnerValue: header.value
       });
+    }
+    finalByKey.set(key, {
+      ...header,
+      setId: firedSet.id,
+      setName: firedSet.name,
+      source
     });
+  };
+  firedSets.forEach(firedSet => {
+    firedSet.headers.forEach(header => applyHeader(firedSet, header, 'header'));
+    firedSet.cookies.forEach(({ action }) => applyHeader(firedSet, {
+      name: action.name,
+      value: action.value || '',
+      direction: action.direction,
+      operation: action.operation
+    }, 'cookie'));
+    firedSet.csp.forEach(({ action }) => applyHeader(firedSet, {
+      name: action.name,
+      value: action.value || '',
+      direction: action.direction,
+      operation: action.operation
+    }, 'csp'));
   });
 
   return {
@@ -135,7 +202,22 @@ export function buildTestResult(sets = [], {
       name: set.name,
       order: set.order,
       matchedConditionIds: set.matchedConditions.map(condition => condition.id),
-      headers: set.headers
+      headers: set.headers,
+      redirects: set.redirects.map(item => ({
+        id: item.id,
+        target: item.target,
+        note: item.note
+      })),
+      cookies: set.cookies.map(({ action }) => ({
+        direction: action.direction,
+        operation: action.operation,
+        name: action.name,
+        value: action.value || ''
+      })),
+      csp: set.csp.map(({ action }) => ({
+        header: action.name,
+        value: action.value
+      }))
     })),
     finalHeaders: [...finalByKey.values()],
     conflicts,

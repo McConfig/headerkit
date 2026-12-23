@@ -18,6 +18,8 @@
           <svg viewBox="0 0 24 24" class="hk-icon" fill="currentColor" aria-hidden="true"></svg>
           <span data-i18n="resume">Продолжить</span>
         </button>
+        <button id="themeBtn" class="hk-tool hk-theme-toggle" type="button"
+          aria-label="Переключить тему" aria-pressed="false"></button>
         <button id="importBtn" class="hk-tool" type="button"
           title="Импорт из JSON" data-i18n-title="importJsonTitle">
           <svg viewBox="0 0 24 24" class="hk-icon" fill="none" stroke="currentColor"
@@ -68,6 +70,17 @@
 
     <span id="headerAnnouncement" class="hk-sr" role="status" aria-live="polite"></span>
     <p id="headerStatus" class="hk-status" role="status"></p>
+
+    <nav id="hkTabs" class="hk-tabs" role="tablist" hidden>
+      <button class="hk-tab is-active" type="button" role="tab" data-hk-tab="headers"
+        aria-selected="true" data-i18n="tabHeaders">Заголовки</button>
+      <button class="hk-tab" type="button" role="tab" data-hk-tab="redirects"
+        aria-selected="false" data-i18n="tabRedirects">Редиректы</button>
+      <button class="hk-tab" type="button" role="tab" data-hk-tab="cookies"
+        aria-selected="false" data-i18n="tabCookies">Cookie</button>
+      <button class="hk-tab" type="button" role="tab" data-hk-tab="csp"
+        aria-selected="false" data-i18n="tabCsp">CSP</button>
+    </nav>
 
     <main class="hk-body">
       <div id="headers" class="hk-rows"></div>
@@ -151,6 +164,21 @@
           </div>
         </div>
       </section>
+
+      <section id="redirectsSection" class="hk-extras" hidden
+        aria-label="Редиректы" data-i18n-aria-label="tabRedirects">
+        <div id="redirectsList" class="hk-extras-list"></div>
+      </section>
+
+      <section id="cookiesSection" class="hk-extras" hidden
+        aria-label="Cookie" data-i18n-aria-label="tabCookies">
+        <div id="cookiesList" class="hk-extras-list"></div>
+      </section>
+
+      <section id="cspSection" class="hk-extras" hidden
+        aria-label="CSP" data-i18n-aria-label="tabCsp">
+        <div id="cspList" class="hk-extras-list"></div>
+      </section>
     </main>
 
     <footer class="hk-foot">
@@ -163,6 +191,28 @@
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
           stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         <span data-i18n="addCondition">Условие</span>
+      </button>
+      <button id="presetsBtn" class="hk-link" type="button" disabled>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+          stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 7h16M4 12h16M4 17h10"/>
+        </svg>
+        <span data-i18n="presetsButton">Пресеты</span>
+      </button>
+      <button id="addRedirectBtn" class="hk-link" type="button" hidden disabled>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+          stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span data-i18n="addRedirect">Редирект</span>
+      </button>
+      <button id="addCookieBtn" class="hk-link" type="button" hidden disabled>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+          stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span data-i18n="addCookie">Cookie</span>
+      </button>
+      <button id="addCspBtn" class="hk-link" type="button" hidden disabled>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+          stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span data-i18n="addCsp">Политика CSP</span>
       </button>
       <a id="feedbackLink" class="hk-feedback" target="_blank"
         rel="noopener" data-i18n="feedback" hidden>Обратная связь</a>

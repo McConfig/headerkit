@@ -24,7 +24,10 @@ export const ICON = {
   check: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>',
   copyCheck: '<svg viewBox="0 0 24 24" class="hk-icon" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
   cross: '<svg viewBox="0 0 24 24" class="hk-icon" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg>',
-  dash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 12h12"/></svg>'
+  dash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 12h12"/></svg>',
+  expand: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 019.5 4a7 7 0 1010.5 10.5z"/></svg>'
 };
 
 export function hasEffectiveHeaders(headers = []) {
@@ -35,8 +38,21 @@ export function hasEffectiveHeaders(headers = []) {
   );
 }
 
+export function hasEffectiveExtras(set) {
+  const redirects = set?.redirects || [];
+  const cookies = set?.cookies || [];
+  const csp = set?.csp || [];
+  return redirects.some(item => item?.enabled !== false && String(item?.target || '').trim())
+    || cookies.some(item => item?.enabled !== false
+      && (String(item?.name || '').trim() || item?.operation === 'remove'))
+    || csp.some(item => item?.enabled !== false
+      && (Object.values(item?.directives || {}).some(value => String(value || '').trim())
+        || String(item?.extra || '').trim()));
+}
+
 export function uiState(set) {
-  const effective = hasEffectiveHeaders(set?.headers || []);
+  const effective = hasEffectiveHeaders(set?.headers || [])
+    || hasEffectiveExtras(set);
   const enabled = typeof set?.active === 'boolean' ? set.active : !!set?.enabled;
   return {
     hasEffectiveHeaders: effective,

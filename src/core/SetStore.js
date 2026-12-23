@@ -11,12 +11,20 @@ import {
 } from '../core/conditions.js';
 import { ValidationUtils } from './validation.js';
 import { t } from './i18n.js';
+import { normalizeHeaderOperation, headerOperationError } from './operations.js';
+import { cookieToHeaderAction } from './cookies.js';
+import { cspToHeaderAction } from './csp.js';
+import { buildRedirectDnr, normalizeRedirect } from './redirects.js';
+import { resolveDynamicValue } from './dynamicValues.js';
 
 const DEFAULT_UI_STATE = {
   selectedSetId: '',
   showNotes: false,
-  notesPreferenceSet: false
+  notesPreferenceSet: false,
+  theme: 'system'
 };
+
+const THEMES = ['system', 'light', 'dark'];
 
 // Ключи хранилища. Старые имена читаются один раз при миграции.
 const STORAGE_KEYS = {
@@ -46,6 +54,10 @@ function stableRuleId(parts, usedIds) {
 
 function sameRule(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function conditionId(condition) {
+  return String(condition?.id || '');
 }
 
 /**
@@ -145,11 +157,13 @@ export class SetStore {
         : typeof state?.commentsPreferenceSet === 'boolean'
           ? state.commentsPreferenceSet
           : typeof state?.showNotes === 'boolean';
+      const theme = THEMES.includes(state?.theme) ? state.theme : 'system';
       this.uiState = {
         ...DEFAULT_UI_STATE,
         selectedSetId: String(selectedSetId || ''),
         showNotes,
-        notesPreferenceSet
+        notesPreferenceSet,
+        theme
       };
       if (migrated) {
         await this.saveUiState();
@@ -191,6 +205,7 @@ export class SetStore {
       selectedSetId: this.uiState.selectedSetId,
       showNotes: this.uiState.showNotes === true,
       notesPreferenceSet: this.uiState.notesPreferenceSet === true,
+      theme: this.uiState.theme || 'system',
       canUndoImport: !!this.importSnapshot
     };
   }
@@ -241,8 +256,12 @@ export class SetStore {
     const hasPageMatchContent = (profile.pageMatches || []).some(match =>
       String(match?.expression || '').trim()
     );
+    const hasExtraContent = (profile.redirects || []).length
+      || (profile.cookies || []).length
+      || (profile.csp || []).length;
 
     return hasHeaderContent || hasFilterContent || hasPageMatchContent
+      || hasExtraContent
       ? null
       : profile;
   }
@@ -500,6 +519,21 @@ export class SetStore {
     return { showNotes };
   }
 
+  async setTheme(theme) {
+    if (!THEMES.includes(theme)) {
+      throw new Error('Theme must be system, light or dark');
+    }
+    const previous = { ...this.uiState };
+    this.uiState.theme = theme;
+    try {
+      await this.saveUiState();
+    } catch (error) {
+      this.uiState = previous;
+      throw error;
+    }
+    return { theme };
+  }
+
   async revealImportedComments(profile) {
     if (this.uiState.showNotes || this.uiState.notesPreferenceSet
       || !profile.headers.some(header => String(header.note || '').trim())) return;
@@ -525,17 +559,16 @@ export class SetStore {
     (rule.headers || []).forEach(action => {
       if (action.enabled === false) return;
       const name = String(action.name || '').trim();
-      const value = String(action.value ?? '');
-      if (ValidationUtils.validateHeaderName(name).length
-        || ValidationUtils.validateHeaderValue(value).length) return;
-      const target = action.direction === 'response'
-        ? responseByName
-        : requestByName;
-      target.set(name.toLowerCase(), {
-        header: name,
-        operation: action.operation || 'set',
-        value
-      });
+      const value = resolveDynamicValue(action.value ?? '');
+      const direction = action.direction === 'response' ? 'response' : 'request';
+      const operation = normalizeHeaderOperation(action.operation);
+      if (ValidationUtils.validateHeaderName(name).length) return;
+      if (operation !== 'remove' && ValidationUtils.validateHeaderValue(value).length) return;
+      if (headerOperationError(direction, operation, name)) return;
+      const target = direction === 'response' ? responseByName : requestByName;
+      const compiled = { header: name, operation };
+      if (operation !== 'remove') compiled.value = value;
+      target.set(name.toLowerCase(), compiled);
     });
     return {
       requestHeaders: [...requestByName.values()],
@@ -590,6 +623,80 @@ export class SetStore {
             },
             condition
           });
+        });
+      });
+
+      const basePriority = (profileIndex + 1) * 1000;
+      (profile.redirects || []).forEach((redirect, index) => {
+        if (redirect?.enabled === false) return;
+        const normalizedRedirect = normalizeRedirect(redirect);
+        const compiled = buildRedirectDnr(normalizedRedirect.condition, normalizedRedirect.target);
+        if (compiled.error) return;
+        rules.push({
+          id: stableRuleId([
+            String(profile.id || ''),
+            'redirect',
+            String(redirect.id || ''),
+            String(conditionId(redirect.condition))
+          ], usedRuleIds),
+          priority: basePriority + index + 1,
+          action: compiled.action,
+          condition: compiled.condition
+        });
+      });
+
+      (profile.cookies || []).forEach((cookie, index) => {
+        if (cookie?.enabled === false) return;
+        const compiled = cookieToHeaderAction(cookie);
+        if (!compiled) return;
+        const condition = buildRequestCondition(compiled.condition, RESOURCE_TYPES);
+        if (!condition) return;
+        const header = {
+          header: compiled.name,
+          operation: compiled.operation,
+          ...(compiled.operation === 'remove' ? {} : { value: compiled.value })
+        };
+        rules.push({
+          id: stableRuleId([
+            String(profile.id || ''),
+            'cookie',
+            String(cookie.id || ''),
+            String(conditionId(cookie.condition))
+          ], usedRuleIds),
+          priority: basePriority + index + 1,
+          action: {
+            type: 'modifyHeaders',
+            ...(compiled.direction === 'response'
+              ? { responseHeaders: [header] }
+              : { requestHeaders: [header] })
+          },
+          condition
+        });
+      });
+
+      (profile.csp || []).forEach((rule, index) => {
+        if (rule?.enabled === false) return;
+        const compiled = cspToHeaderAction(rule);
+        if (!compiled) return;
+        const condition = buildRequestCondition(compiled.condition, RESOURCE_TYPES);
+        if (!condition) return;
+        rules.push({
+          id: stableRuleId([
+            String(profile.id || ''),
+            'csp',
+            String(rule.id || ''),
+            String(conditionId(rule.condition))
+          ], usedRuleIds),
+          priority: basePriority + index + 1,
+          action: {
+            type: 'modifyHeaders',
+            responseHeaders: [{
+              header: compiled.name,
+              operation: compiled.operation,
+              value: compiled.value
+            }]
+          },
+          condition
         });
       });
     });

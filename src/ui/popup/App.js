@@ -7,6 +7,8 @@
 import { HeaderSet } from '../../core/HeaderSet.js';
 import { HeaderReorder } from './HeaderReorder.js';
 import {
+  createAllRequestsMatch,
+  hasConditionConstraints,
   normalizeRequestMatch,
   RequestFilterLimits
 } from '../../core/conditions.js';
@@ -30,12 +32,28 @@ import {
   FEEDBACK_URL,
   ICON,
   hasEffectiveHeaders,
+  hasEffectiveExtras,
   uiState,
   findOverridingSet,
   selectorValue
 } from './state.js';
 import { renderChips, renderSetMenu } from './components/Chips.js';
 import { renderHeaderRows } from './components/Headers.js';
+import {
+  renderRedirectRows,
+  renderCookieRows,
+  renderCspRows
+} from './components/Extras.js';
+import { headerOperationError } from '../../core/operations.js';
+import { normalizeRedirect, validateRedirect } from '../../core/redirects.js';
+import { normalizeCookie, validateCookie } from '../../core/cookies.js';
+import { normalizeCsp, validateCsp, buildCspValue } from '../../core/csp.js';
+import {
+  HEADER_PRESETS,
+  getHeaderPreset,
+  applyHeaderPreset as mergeHeaderPreset
+} from '../../core/presets.js';
+import { hasDynamicValue, resolveDynamicValue } from '../../core/dynamicValues.js';
 import {
   renderSummary,
   renderConditionRows,
@@ -78,17 +96,20 @@ export class Popup {
     this.testAutoFireSetIds = new Set();
     this.testResult = null;
     this.expandedConditions = new Set();
+    this.expandedHeaders = new Set();
     this.canUndoImport = false;
     this.menuOpen = false;
     this.renamingSet = false;
     this.renameDraft = '';
     this.touchedConditions = new Set();
     this.showNotes = false;
+    this.theme = 'system';
     this._confirmedShowNotes = false;
     this._notesRevision = 0;
     this.notesError = '';
     this.reordering = false;
     this.orderHistory = [];
+    this.activeTab = 'headers';
 
     this._initialized = false;
     this._setRevisions = new Map();
@@ -112,6 +133,7 @@ export class Popup {
     this.$setRenameInput = document.getElementById('setRenameInput');
     this.$setRenameSave = document.getElementById('setRenameSave');
     this.$toggle = document.getElementById('toggleBtn');
+    this.$themeBtn = document.getElementById('themeBtn');
     this.$import = document.getElementById('importBtn');
     this.$export = document.getElementById('exportBtn');
     this.$importFile = document.getElementById('importFile');
@@ -133,12 +155,23 @@ export class Popup {
     this.$testerDone = document.getElementById('urlTesterDone');
     this.$addHeader = document.getElementById('addHeaderBtn');
     this.$addCondition = document.getElementById('addConditionBtn');
+    this.$presetsBtn = document.getElementById('presetsBtn');
     this.$feedback = document.getElementById('feedbackLink');
     this.$menu = document.getElementById('setMenu');
     this.$reorderBar = document.getElementById('reorderBar');
     this.$reorderDone = document.getElementById('reorderDone');
     this.$reorderUndo = document.getElementById('reorderUndo');
     this.$headerStatus = document.getElementById('headerStatus');
+    this.$tabs = document.getElementById('hkTabs');
+    this.$redirectsSection = document.getElementById('redirectsSection');
+    this.$redirectsList = document.getElementById('redirectsList');
+    this.$addRedirect = document.getElementById('addRedirectBtn');
+    this.$cookiesSection = document.getElementById('cookiesSection');
+    this.$cookiesList = document.getElementById('cookiesList');
+    this.$addCookie = document.getElementById('addCookieBtn');
+    this.$cspSection = document.getElementById('cspSection');
+    this.$cspList = document.getElementById('cspList');
+    this.$addCsp = document.getElementById('addCspBtn');
   }
 
   async init() {
@@ -147,6 +180,10 @@ export class Popup {
     this.ensureHeaderInput(this.currentSet);
     this.render();
     this.bindEvents();
+    globalThis.matchMedia?.('(prefers-color-scheme: dark)')
+      ?.addEventListener?.('change', () => {
+        if (this.theme === 'system') this.applyTheme();
+      });
     this._initialized = true;
     this.updateControlsUI();
 
@@ -179,10 +216,11 @@ export class Popup {
       return {
         sets,
         selectedSetId: stored?.uiState?.selectedSetId || sets[0]?.id || '',
-        showNotes: stored?.uiState?.showNotes === true
+        showNotes: stored?.uiState?.showNotes === true,
+        theme: stored?.uiState?.theme || 'system'
       };
     } catch (_) {
-      return { sets: [], selectedSetId: '', showNotes: false };
+      return { sets: [], selectedSetId: '', showNotes: false, theme: 'system' };
     }
   }
 
@@ -193,13 +231,92 @@ export class Popup {
       this.showNotes = state.showNotes;
       this._confirmedShowNotes = state.showNotes;
     }
-    this.sets = (state?.sets || []).map(set => new HeaderSet(set));
+    this.sets = (state?.sets || []).map(set => {
+      const headerSet = new HeaderSet(set);
+      this.pruneEmptyExtras(headerSet);
+      return headerSet;
+    });
     this.selectedSetId = state?.selectedSetId || this.sets[0]?.id || '';
     this.canUndoImport = state?.canUndoImport === true;
+    this.theme = ['system', 'light', 'dark'].includes(state?.theme)
+      ? state.theme
+      : 'system';
     this.currentSet = this.sets.find(set => set.id === this.selectedSetId)
       || this.sets[0] || null;
     if (this.currentSet) this.selectedSetId = this.currentSet.id;
     this.ui = uiState(this.currentSet);
+    this.applyTheme();
+  }
+
+  isBlankExtraItem(type, item) {
+    const condition = item?.condition || {};
+    const hasCondition = String(condition.expression || '').trim()
+      || hasConditionConstraints(condition);
+    if (type === 'redirect') {
+      return !String(item?.target || '').trim() && !hasCondition;
+    }
+    if (type === 'cookie') {
+      if (item?.operation === 'remove') return false;
+      return !String(item?.name || '').trim()
+        && !String(item?.value || '').trim()
+        && !hasCondition;
+    }
+    if (type === 'csp') {
+      const hasDirectives = Object.values(item?.directives || {})
+        .some(value => String(value || '').trim());
+      return !hasDirectives && !String(item?.extra || '').trim() && !hasCondition;
+    }
+    return false;
+  }
+
+  pruneEmptyExtras(set) {
+    if (!set) return;
+    set.redirects = (set.redirects || [])
+      .filter(item => !this.isBlankExtraItem('redirect', item));
+    set.cookies = (set.cookies || [])
+      .filter(item => !this.isBlankExtraItem('cookie', item));
+    set.csp = (set.csp || [])
+      .filter(item => !this.isBlankExtraItem('csp', item));
+  }
+
+  resolveTheme() {
+    if (this.theme === 'light' || this.theme === 'dark') return this.theme;
+    return globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light';
+  }
+
+  applyTheme() {
+    const effective = this.resolveTheme();
+    if (this.theme === 'system') {
+      document.documentElement.removeAttribute('data-theme');
+    } else {
+      document.documentElement.setAttribute('data-theme', this.theme);
+    }
+    if (!this.$themeBtn) return;
+    const nextIsLight = effective === 'dark';
+    const label = t(nextIsLight ? 'themeSwitchToLight' : 'themeSwitchToDark');
+    this.$themeBtn.innerHTML = nextIsLight ? ICON.sun : ICON.moon;
+    this.$themeBtn.title = label;
+    this.$themeBtn.setAttribute('aria-label', label);
+    this.$themeBtn.setAttribute('aria-pressed', String(effective === 'dark'));
+  }
+
+  async toggleTheme() {
+    const next = this.resolveTheme() === 'dark' ? 'light' : 'dark';
+    const previous = this.theme;
+    this.theme = next;
+    this.applyTheme();
+    try {
+      const response = await this.sendMessage({
+        action: 'setTheme',
+        data: { theme: next }
+      });
+      if (!response?.success) throw new Error('Theme save failed');
+    } catch (_) {
+      this.theme = previous;
+      this.applyTheme();
+    }
   }
 
   async ensureSetState() {
@@ -265,7 +382,9 @@ export class Popup {
 
   ensureHeaderInput(set) {
     if (!set || set.headers.length) return;
-    set.headers = [{ name: '', value: '', enabled: true, direction: 'request' }];
+    set.headers = [{
+      name: '', value: '', enabled: true, direction: 'request', operation: 'set'
+    }];
   }
 
   escape(value) {
@@ -285,6 +404,7 @@ export class Popup {
     this.renderChips();
     this.renderHeaders();
     this.renderConditions();
+    this.renderExtras();
     this.renderMenu();
     this.updateControlsUI();
   }
@@ -321,7 +441,8 @@ export class Popup {
   renderConditions() {
     if (!this.$conditionsSection) return;
     const conditions = this.currentSet?.conditions || [];
-    this.$conditionsSection.hidden = !conditions.length;
+    this.$conditionsSection.hidden = !conditions.length
+      || (!!this.$tabs && this.activeTab !== 'headers');
     if (!conditions.length) {
       this.conditionsOpen = false;
       this.closeTester(false);
@@ -373,6 +494,40 @@ export class Popup {
     }
   }
 
+  renderExtras() {
+    if (!this.currentSet) return;
+    const tab = this.activeTab;
+    if (this.$tabs) {
+      this.$tabs.hidden = false;
+      this.$tabs.querySelectorAll('[data-hk-tab]').forEach(button => {
+        const active = button.dataset.hkTab === tab;
+        button.classList.toggle('is-active', active);
+        button.setAttribute('aria-selected', String(active));
+      });
+      if (this.$headers) this.$headers.hidden = tab !== 'headers';
+      if (this.$conditionsSection) {
+        const hasConditions = (this.currentSet.conditions || []).length > 0;
+        this.$conditionsSection.hidden = tab !== 'headers' || !hasConditions;
+      }
+      if (this.$redirectsSection) this.$redirectsSection.hidden = tab !== 'redirects';
+      if (this.$cookiesSection) this.$cookiesSection.hidden = tab !== 'cookies';
+      if (this.$cspSection) this.$cspSection.hidden = tab !== 'csp';
+    }
+    if (this.$redirectsList) {
+      this.$redirectsList.innerHTML = renderRedirectRows(this);
+    }
+    if (this.$cookiesList) {
+      this.$cookiesList.innerHTML = renderCookieRows(this);
+    }
+    if (this.$cspList) {
+      this.$cspList.innerHTML = renderCspRows(this);
+    }
+    const paused = this.ui.paused || !this._initialized;
+    [this.$addRedirect, this.$addCookie, this.$addCsp].forEach(button => {
+      if (button) button.disabled = paused;
+    });
+  }
+
   renderMenu() {
     if (!this.$menu) return;
     this.$menu.hidden = !this.menuOpen;
@@ -414,6 +569,32 @@ export class Popup {
       }
     }
     if (this.$conditionsSummary) this.$conditionsSummary.disabled = state.paused;
+    if (this.$tabs) {
+      const headersTab = this.activeTab === 'headers';
+      if (this.$addHeader) {
+        this.$addHeader.hidden = !headersTab;
+        this.$addHeader.disabled = !this._initialized || state.paused || !headersTab;
+      }
+      if (this.$addCondition) this.$addCondition.hidden = !headersTab;
+      if (this.$presetsBtn) {
+        this.$presetsBtn.hidden = !headersTab;
+        this.$presetsBtn.disabled = !this._initialized
+          || state.paused
+          || !headersTab;
+      }
+    }
+    const extrasDisabled = !this._initialized || state.paused;
+    const extrasButtons = [
+      [this.$addRedirect, 'redirects'],
+      [this.$addCookie, 'cookies'],
+      [this.$addCsp, 'csp']
+    ];
+    extrasButtons.forEach(([button, tab]) => {
+      if (!button) return;
+      const visible = !this.$tabs || this.activeTab === tab;
+      button.hidden = !visible;
+      button.disabled = extrasDisabled || !visible;
+    });
   }
 
   bindEvents() {
@@ -424,11 +605,26 @@ export class Popup {
     this.$reorderUndo?.addEventListener('click', () => this.undoHeaderOrder());
     this.$addHeader?.addEventListener('click', () => this.addHeader());
     this.$addCondition?.addEventListener('click', () => this.addCondition());
+    this.$presetsBtn?.addEventListener('click', () => this.openPresetsDialog());
+    this.$addRedirect?.addEventListener('click', () => this.addRedirect());
+    this.$addCookie?.addEventListener('click', () => this.addCookie());
+    this.$addCsp?.addEventListener('click', () => this.addCsp());
+    this.$tabs?.addEventListener('click', event => {
+      const tab = event.target.closest('[data-hk-tab]');
+      if (!tab) return;
+      this.activeTab = tab.dataset.hkTab || 'headers';
+      this.render();
+      this.updateControlsUI();
+    });
+    this.bindExtraSection(this.$redirectsList, 'redirect');
+    this.bindExtraSection(this.$cookiesList, 'cookie');
+    this.bindExtraSection(this.$cspList, 'csp');
     this.$addSet?.addEventListener('click', () => this.createSet());
     this.$toggle?.addEventListener('click', () =>
       this.toggleSet(this.currentSet.id, !this.currentSet.active)
     );
     this.$export?.addEventListener('click', () => this.exportSetJson());
+    this.$themeBtn?.addEventListener('click', () => this.toggleTheme());
     this.$import?.addEventListener('click', () => this.$importFile?.click());
     this.$importFile?.addEventListener('change', event =>
       this.handleImportFile(event)
@@ -483,12 +679,35 @@ export class Popup {
       if (event.target.matches('.hk-toggle')) {
         this.persistCurrentState();
         this.updateHeaderOverrideWarnings();
+        return;
+      }
+      if (event.target.matches('.hk-direction, .hk-operation')) {
+        this.syncHeadersFromDom();
+        this.persistCurrentState();
+        this.updateHeaderOverrideWarnings();
       }
     });
     this.$headers?.addEventListener('click', event => {
-      const button = event.target.closest('.hk-remove-header');
-      if (!button) return;
-      this.deleteHeader(button.closest('.hk-header-row')?.dataset.headerId);
+      const removeButton = event.target.closest('.hk-remove-header');
+      if (removeButton) {
+        this.deleteHeader(removeButton.closest('.hk-header-row')?.dataset.headerId);
+        return;
+      }
+      const refreshDynamic = event.target.closest('.hk-refresh-dynamic');
+      if (refreshDynamic) {
+        this.persistCurrentState();
+        this.renderHeaders();
+        return;
+      }
+      const expandButton = event.target.closest('.hk-header-expand');
+      if (expandButton) {
+        const id = expandButton.closest('.hk-header-row')?.dataset.headerId;
+        if (!id) return;
+        if (this.expandedHeaders.has(id)) this.expandedHeaders.delete(id);
+        else this.expandedHeaders.add(id);
+        this.renderHeaders();
+        return;
+      }
     });
     this.$headers?.addEventListener('keydown', event => {
       if (event.key !== 'Enter') return;
@@ -892,13 +1111,19 @@ export class Popup {
     const existing = new Map(this.currentSet.headers.map(header => [header.id, header]));
     this.currentSet.headers = rows.map(row => {
       const previous = existing.get(row.dataset.headerId);
+      const direction = row.querySelector('.hk-direction')?.value
+        || previous?.direction || 'request';
+      const operation = row.querySelector('.hk-operation')?.value
+        || previous?.operation || 'set';
       return {
         ...previous,
         id: row.dataset.headerId,
         name: row.querySelector('.hk-name')?.value || '',
         value: row.querySelector('.hk-value')?.value || '',
         note: row.querySelector('.hk-note')?.value ?? previous?.note ?? '',
-        enabled: !!row.querySelector('.hk-toggle')?.checked
+        enabled: !!row.querySelector('.hk-toggle')?.checked,
+        direction: direction === 'response' ? 'response' : 'request',
+        operation: operation === 'append' || operation === 'remove' ? operation : 'set'
       };
     });
   }
@@ -907,7 +1132,9 @@ export class Popup {
     if (this.ui.paused) return;
     this.syncHeadersFromDom();
     const headers = this.currentSet.headers;
-    headers.push({ name: '', value: '', enabled: true, direction: 'request' });
+    headers.push({
+      name: '', value: '', enabled: true, direction: 'request', operation: 'set'
+    });
     this.currentSet.headers = headers;
     this._pendingHeaderFocus = this.currentSet.headers[headers.length - 1].id;
     this.renderHeaders();
@@ -921,6 +1148,181 @@ export class Popup {
     this.currentSet.headers = this.currentSet.headers.filter(header => header.id !== id);
     this.ensureHeaderInput(this.currentSet);
     this.renderHeaders();
+    this.persistSet(this.currentSet);
+  }
+
+  extraConfig(type) {
+    if (!this.currentSet) return null;
+    if (type === 'redirect') {
+      return {
+        key: 'redirects',
+        selector: '[data-redirect-id]',
+        idAttr: 'redirectId',
+        normalize: normalizeRedirect,
+        validate: validateRedirect,
+        errorAttr: 'redirectId'
+      };
+    }
+    if (type === 'cookie') {
+      return {
+        key: 'cookies',
+        selector: '[data-cookie-id]',
+        idAttr: 'cookieId',
+        normalize: normalizeCookie,
+        validate: validateCookie,
+        errorAttr: 'cookieId'
+      };
+    }
+    if (type === 'csp') {
+      return {
+        key: 'csp',
+        selector: '[data-csp-id]',
+        idAttr: 'cspId',
+        normalize: normalizeCsp,
+        validate: validateCsp,
+        errorAttr: 'cspId'
+      };
+    }
+    return null;
+  }
+
+  normalizeItemCondition(condition, expression) {
+    const source = condition || {};
+    const base = {
+      id: source.id,
+      enabled: source.enabled !== false,
+      typeOverride: source.typeOverride || null,
+      expression,
+      methods: source.methods,
+      resourceTypes: source.resourceTypes,
+      party: source.party,
+      excludedDomains: source.excludedDomains
+    };
+    return String(expression || '').trim() || hasConditionConstraints(base)
+      ? normalizeRequestMatch({ ...base, runtimeValidationReason: '' })
+      : createAllRequestsMatch(base);
+  }
+
+  refreshExtraFeedback(type, item, row) {
+    if (!row) return;
+    let error = '';
+    if (type === 'csp') {
+      const rule = normalizeCsp(item);
+      error = validateCsp(rule);
+      const preview = row.querySelector('.hk-csp-preview-value');
+      if (preview) preview.textContent = buildCspValue(rule);
+    } else if (type === 'cookie') {
+      const cookie = normalizeCookie(item);
+      error = cookie.operation === 'remove' ? '' : validateCookie(cookie);
+    } else {
+      error = validateRedirect(normalizeRedirect(item));
+    }
+    row.classList.toggle('is-invalid', !!error);
+    const errorEl = row.querySelector('.hk-item-error');
+    if (errorEl) {
+      errorEl.hidden = !error;
+      errorEl.textContent = error;
+    }
+  }
+
+  bindExtraSection(container, type) {
+    if (!container) return;
+    const config = this.extraConfig(type);
+    container.addEventListener('input', event =>
+      this.handleExtraField(type, config, event)
+    );
+    container.addEventListener('change', event =>
+      this.handleExtraField(type, config, event)
+    );
+    container.addEventListener('click', event => {
+      const id = event.target.closest('.hk-remove-redirect, .hk-remove-cookie, .hk-remove-csp')
+        ?.closest(config.selector)?.dataset[config.idAttr];
+      if (!id) return;
+      this.deleteExtra(type, id);
+    });
+  }
+
+  handleExtraField(type, config, event) {
+    const row = event.target.closest(config.selector);
+    if (!row || !this.currentSet || this.ui.paused) return;
+    const field = event.target.dataset.field;
+    if (!field) return;
+    const id = row.dataset[config.idAttr];
+    const list = this.currentSet[config.key] || [];
+    const index = list.findIndex(item => item.id === id);
+    if (index < 0) return;
+    const raw = { ...list[index] };
+    let value;
+    if (event.target.type === 'checkbox') value = event.target.checked;
+    else value = event.target.value;
+    if (field === 'condition') {
+      raw.condition = this.normalizeItemCondition(raw.condition, value);
+    } else if (['methods', 'resourceTypes', 'party', 'excludedDomains'].includes(field)) {
+      raw.condition = this.normalizeItemCondition(
+        { ...(raw.condition || {}), [field]: value },
+        raw.condition?.expression || ''
+      );
+    } else if (field.startsWith('directive:')) {
+      const name = field.slice('directive:'.length);
+      const directives = { ...(raw.directives || {}) };
+      if (String(value || '').trim()) directives[name] = value;
+      else delete directives[name];
+      raw.directives = directives;
+    } else {
+      raw[field] = value;
+    }
+    const item = config.normalize(raw);
+    list[index] = item;
+    this.currentSet[config.key] = list;
+    this.persistCurrentState();
+    const rerender = type === 'cookie'
+      && event.type === 'change'
+      && (field === 'direction' || field === 'operation');
+    if (rerender) {
+      this.renderExtras();
+    } else {
+      this.refreshExtraFeedback(type, item, row);
+    }
+  }
+
+  addRedirect() {
+    if (this.ui.paused || !this.currentSet) return;
+    const redirects = [...(this.currentSet.redirects || []), normalizeRedirect({})];
+    this.currentSet.redirects = redirects;
+    this.renderExtras();
+    setTimeout(() => {
+      const rows = this.$redirectsList?.querySelectorAll('.hk-redirect-row');
+      rows?.[rows.length - 1]?.querySelector('.hk-redirect-target')?.focus();
+    }, 0);
+  }
+
+  addCookie() {
+    if (this.ui.paused || !this.currentSet) return;
+    const cookie = normalizeCookie({ direction: 'request', operation: 'set' });
+    this.currentSet.cookies = [...(this.currentSet.cookies || []), cookie];
+    this.renderExtras();
+    setTimeout(() => {
+      this.$cookiesList?.querySelector('[data-cookie-id] .hk-cookie-name')?.focus();
+    }, 0);
+  }
+
+  addCsp() {
+    if (this.ui.paused || !this.currentSet) return;
+    const rule = normalizeCsp({ mode: 'enforce', directives: { 'default-src': '\'self\'' } });
+    this.currentSet.csp = [...(this.currentSet.csp || []), rule];
+    this.renderExtras();
+    this.persistCurrentState();
+    setTimeout(() => {
+      this.$cspList?.querySelector('[data-csp-id] .hk-csp-directive')?.focus();
+    }, 0);
+  }
+
+  deleteExtra(type, id) {
+    if (!id || this.ui.paused || !this.currentSet) return;
+    const config = this.extraConfig(type);
+    this.currentSet[config.key] = (this.currentSet[config.key] || [])
+      .filter(item => item.id !== id);
+    this.renderExtras();
     this.persistSet(this.currentSet);
   }
 
@@ -1004,16 +1406,41 @@ export class Popup {
   updateHeaderOverrideWarnings() {
     if (!this.$headers || !this.currentSet) return;
     this.currentSet.headers.forEach(header => {
-      const warning = this.$headers.querySelector(
-        `[data-header-id="${selectorValue(header.id)}"] .hk-override`
+      const row = this.$headers.querySelector(
+        `[data-header-id="${selectorValue(header.id)}"]`
       );
-      if (!warning) return;
+      const warning = row?.querySelector('.hk-override');
+      const operationError = row?.querySelector('.hk-op-error');
       const overriding = this.findOverriding(this.currentSet.id, header);
-      warning.closest('.hk-header-row')?.classList.toggle('is-overridden', !!overriding);
-      warning.hidden = !overriding;
-      warning.textContent = overriding
-        ? t('overriddenBy', overriding.name)
-        : '';
+      if (row) row.classList.toggle('is-overridden', !!overriding);
+      if (warning) {
+        warning.hidden = !overriding;
+        warning.textContent = overriding
+          ? t('overriddenBy', overriding.name)
+          : '';
+      }
+      const opError = headerOperationError(
+        header.direction,
+        header.operation,
+        header.name
+      );
+      if (row) row.classList.toggle('is-invalid-op', !!opError);
+      if (operationError) {
+        operationError.hidden = !opError;
+        operationError.textContent = opError;
+      }
+      const dynamic = row?.querySelector('.hk-header-dynamic');
+      if (dynamic) {
+        const active = header.operation !== 'remove'
+          && hasDynamicValue(header.value);
+        dynamic.hidden = !active;
+        const preview = dynamic.querySelector('.hk-dynamic-value');
+        if (preview) {
+          preview.textContent = active ? resolveDynamicValue(header.value) : '';
+        }
+        const refresh = dynamic.querySelector('.hk-refresh-dynamic');
+        if (refresh) refresh.hidden = !active;
+      }
     });
   }
 
@@ -1201,7 +1628,10 @@ export class Popup {
       sets: this.sets.map(set => ({
         id: set.id,
         active: set.active,
-        conditions: set.conditions
+        conditions: set.conditions,
+        redirects: set.redirects,
+        cookies: set.cookies,
+        csp: set.csp
       }))
     });
     this.renderConditions();
@@ -1269,13 +1699,34 @@ export class Popup {
         const sub = conditionTexts.length
           ? `<span class="hk-tester-sub">${escape(conditionTexts.join(' · '))}</span>`
           : '';
+        const operationLabel = header => {
+          if (header.operation === 'append') return ` (${t('operationAppend')})`;
+          if (header.operation === 'remove') return ` (${t('operationRemove')})`;
+          return '';
+        };
         const headers = (set.headers || []).length
           ? `<span class="hk-tester-headers">${set.headers.map(header =>
             `<span>${escape(header.direction === 'response'
-              ? t('responseDirection') : t('requestDirection'))}: ${escape(header.name)}: ${escape(header.value)}</span>`
+              ? t('responseDirection') : t('requestDirection'))}: ${escape(header.name)}: ${escape(header.value)}${escape(operationLabel(header))}</span>`
           ).join('')}</span>`
           : '';
-        return `<li><strong>${escape(set.name)}</strong>${sub}${headers}</li>`;
+        const redirects = (set.redirects || []).length
+          ? `<span class="hk-tester-headers">${set.redirects.map(redirect =>
+            `<span>${escape(t('tabRedirects'))}: ${escape(redirect.target)}</span>`
+          ).join('')}</span>`
+          : '';
+        const cookies = (set.cookies || []).length
+          ? `<span class="hk-tester-headers">${set.cookies.map(cookie =>
+            `<span>${escape(cookie.direction === 'response'
+              ? t('responseDirection') : t('requestDirection'))}: ${escape(cookie.name)}: ${escape(cookie.value)}${escape(operationLabel(cookie))}</span>`
+          ).join('')}</span>`
+          : '';
+        const csp = (set.csp || []).length
+          ? `<span class="hk-tester-headers">${set.csp.map(rule =>
+            `<span>${escape(rule.header)}: ${escape(rule.value)}</span>`
+          ).join('')}</span>`
+          : '';
+        return `<li><strong>${escape(set.name)}</strong>${sub}${headers}${redirects}${cookies}${csp}</li>`;
       }).join('');
       sections.push(`
         <div class="hk-tester-section">
@@ -1286,11 +1737,14 @@ export class Popup {
 
     const finalHeaders = result.finalHeaders || [];
     const finalItems = finalHeaders.length
-      ? `<ul class="hk-tester-list">${finalHeaders.map(header =>
-        `<li>${escape(header.direction === 'response'
-          ? t('responseDirection') : t('requestDirection'))}: ${escape(header.name)}: ${escape(header.value)}
-          <span class="hk-tester-sub">${escape(header.setName || '')}</span></li>`
-      ).join('')}</ul>`
+      ? `<ul class="hk-tester-list">${finalHeaders.map(header => {
+        const operation = header.operation === 'append'
+          ? ` (${t('operationAppend')})`
+          : header.operation === 'remove' ? ` (${t('operationRemove')})` : '';
+        return `<li>${escape(header.direction === 'response'
+          ? t('responseDirection') : t('requestDirection'))}: ${escape(header.name)}: ${escape(header.value)}${escape(operation)}
+          <span class="hk-tester-sub">${escape(header.setName || '')}</span></li>`;
+      }).join('')}</ul>`
       : `<div class="hk-tester-note">${escape(t('testerNoHeaders'))}</div>`;
     sections.push(`
       <div class="hk-tester-section">
@@ -1339,6 +1793,7 @@ export class Popup {
   }
 
   resetSetView() {
+    this.expandedHeaders.clear();
     this.reordering = false;
     this.orderHistory = [];
     this.headerReorder?.cancel();
@@ -1690,14 +2145,18 @@ export class Popup {
       ...set.toJSON(),
       enabled: set.active,
       headers: clone(set.headers),
-      conditions: clone(set.conditions)
+      conditions: clone(set.conditions),
+      redirects: clone(set.redirects || []),
+      cookies: clone(set.cookies || []),
+      csp: clone(set.csp || [])
     };
   }
 
   persistCurrentState() {
     this.syncHeadersFromDom();
     const previousActive = this.currentSet.active;
-    if (!previousActive && hasEffectiveHeaders(this.currentSet.headers)) {
+    if (!previousActive && (hasEffectiveHeaders(this.currentSet.headers)
+      || hasEffectiveExtras(this.currentSet))) {
       this.currentSet.active = true;
     }
     this.updateControlsUI();
@@ -1765,6 +2224,56 @@ export class Popup {
       button.innerHTML = original;
       delete button.dataset.feedbackOriginal;
     }, 1200);
+  }
+
+  openPresetsDialog() {
+    if (!this.currentSet) return;
+    const overlay = document.createElement('div');
+    overlay.className = 'hk-overlay';
+    const items = HEADER_PRESETS.map(preset => `
+      <button class="hk-preset-item" type="button" data-preset-id="${this.escape(preset.id)}">
+        <span class="hk-preset-title">${this.escape(t(preset.titleKey))}</span>
+        <span class="hk-preset-desc">${this.escape(t(preset.descriptionKey))}</span>
+      </button>
+    `).join('');
+    overlay.innerHTML = `
+      <div class="hk-modal hk-presets-modal" role="dialog" aria-modal="true"
+        aria-label="${this.escape(t('presetsTitle'))}">
+        <h2>${this.escape(t('presetsTitle'))}</h2>
+        <p>${this.escape(t('presetsBody'))}</p>
+        <div class="hk-preset-list">${items}</div>
+        <div class="hk-modal-actions">
+          <button class="hk-modal-button" data-action="cancel" type="button">${t('cancel')}</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.addEventListener('click', event => {
+      if (event.target === overlay) return close();
+      if (event.target.closest('[data-action="cancel"]')) return close();
+      const button = event.target.closest('[data-preset-id]');
+      if (!button) return;
+      const preset = getHeaderPreset(button.dataset.presetId);
+      close();
+      if (preset) this.applyPreset(preset);
+    });
+    overlay.addEventListener('keydown', event => {
+      if (event.key === 'Escape') close();
+    });
+    setTimeout(() => overlay.querySelector('.hk-preset-item')?.focus(), 0);
+  }
+
+  applyPreset(preset) {
+    if (!preset || !this.currentSet) return;
+    const previousActive = this.currentSet.active;
+    this.currentSet.headers = mergeHeaderPreset(this.currentSet.headers, preset);
+    this.renderHeaders();
+    if (!previousActive && hasEffectiveHeaders(this.currentSet.headers)) {
+      this.currentSet.active = true;
+    }
+    this.updateControlsUI();
+    this.persistSet(this.currentSet, previousActive);
   }
 
   confirmDialog({ title, body }) {

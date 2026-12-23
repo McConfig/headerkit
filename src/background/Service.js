@@ -158,6 +158,14 @@ export class Service {
         break;
       }
 
+      case 'setTheme': {
+        const preference = await this.enqueueConfigTask(() =>
+          this.configService.setTheme(data?.theme)
+        );
+        sendResponse({ success: true, data: preference });
+        break;
+      }
+
       case 'addSet': {
         const newConfig = await this.enqueueConfigTask(async () => {
           const added = await this.configService.addSet(data);

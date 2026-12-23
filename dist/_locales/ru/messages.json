@@ -8,6 +8,57 @@
   "extDescription": {
     "message": "Лёгкий редактор HTTP-заголовков: наборы, условия запросов, импорт и экспорт JSON. Без рекламы и трекинга."
   },
+  "themeSwitchToLight": {
+    "message": "Включить светлую тему"
+  },
+  "presetsButton": {
+    "message": "Пресеты"
+  },
+  "presetsTitle": {
+    "message": "Пресеты заголовков"
+  },
+  "presetsBody": {
+    "message": "Выберите готовый набор — заголовки добавятся в текущий набор."
+  },
+  "presetCors": {
+    "message": "CORS (ответ)"
+  },
+  "presetCorsDesc": {
+    "message": "Разрешает кросс-доменные запросы: Allow-Origin, методы, заголовки и Max-Age."
+  },
+  "presetAuth": {
+    "message": "Authorization (запрос)"
+  },
+  "presetAuthDesc": {
+    "message": "Добавляет Authorization: Bearer <токен> — замените токен на свой."
+  },
+  "presetCacheRequest": {
+    "message": "Без кэша — запрос"
+  },
+  "presetCacheRequestDesc": {
+    "message": "Cache-Control: no-cache и Pragma: no-cache в запросе."
+  },
+  "presetCacheResponse": {
+    "message": "Без кэша — ответ"
+  },
+  "presetCacheResponseDesc": {
+    "message": "Cache-Control: no-store, no-cache, must-revalidate, Pragma и Expires: 0 в ответе."
+  },
+  "presetUserAgent": {
+    "message": "User-Agent (запрос)"
+  },
+  "presetUserAgentDesc": {
+    "message": "Современный User-Agent Chrome для запроса."
+  },
+  "dynamicPreview": {
+    "message": "Динамическое значение"
+  },
+  "refreshDynamic": {
+    "message": "Пересчитать"
+  },
+  "themeSwitchToDark": {
+    "message": "Включить тёмную тему"
+  },
   "importJson": {
     "message": "Импорт"
   },
@@ -157,6 +208,12 @@
   },
   "noteForHeader": {
     "message": "Заметка к заголовку $1"
+  },
+  "expandHeader": {
+    "message": "Показать направление и операцию заголовка"
+  },
+  "expandHeaderHint": {
+    "message": "Показать или скрыть направление и операцию"
   },
   "requestFiltersLabel": {
     "message": "Фильтры запросов"
@@ -556,5 +613,230 @@
   },
   "filterInvalidExcludedDomain": {
     "message": "Некорректный домен в исключениях: «$1»"
+  },
+  "tabHeaders": {
+    "message": "Заголовки"
+  },
+  "tabRedirects": {
+    "message": "Редиректы"
+  },
+  "tabCookies": {
+    "message": "Cookie"
+  },
+  "tabCsp": {
+    "message": "CSP"
+  },
+  "directionLabel": {
+    "message": "Направление"
+  },
+  "operationLabel": {
+    "message": "Операция"
+  },
+  "operationSet": {
+    "message": "Задать"
+  },
+  "operationAppend": {
+    "message": "Дополнить"
+  },
+  "operationRemove": {
+    "message": "Удалить"
+  },
+  "appendUnsupportedHeader": {
+    "message": "Дополнить заголовок «$1» в запросе нельзя: Chrome разрешает append только для части заголовков"
+  },
+  "importInvalidRedirect": {
+    "message": "Некорректный редирект: $1"
+  },
+  "importInvalidCookie": {
+    "message": "Некорректная запись Cookie: $1"
+  },
+  "importInvalidCsp": {
+    "message": "Некорректная политика CSP: $1"
+  },
+  "addRedirect": {
+    "message": "Редирект"
+  },
+  "deleteRedirect": {
+    "message": "Удалить редирект"
+  },
+  "toggleRedirect": {
+    "message": "Включить или выключить редирект"
+  },
+  "redirectTargetPlaceholder": {
+    "message": "https://example.com/new"
+  },
+  "redirectTargetLabel": {
+    "message": "Целевой URL"
+  },
+  "redirectConditionPlaceholder": {
+    "message": "Условие: домен, URL, маска или регулярка"
+  },
+  "redirectNote": {
+    "message": "Заметка к редиректу"
+  },
+  "redirectTargetRequired": {
+    "message": "Укажите целевой URL редиректа"
+  },
+  "redirectTargetInvalid": {
+    "message": "Целевой URL должен быть корректным HTTP(S) URL"
+  },
+  "redirectSubstitutionUnsupported": {
+    "message": "Подстановка $1 поддерживается только для масок URL и регулярных выражений"
+  },
+  "redirectNoCaptureGroups": {
+    "message": "В условии нет групп захвата для подстановки"
+  },
+  "redirectMissingGroup": {
+    "message": "В целевом URL указана отсутствующая группа захвата $$$1"
+  },
+  "redirectsEmpty": {
+    "message": "Редиректов пока нет"
+  },
+  "itemConstraintsToggle": {
+    "message": "Дополнительные ограничения"
+  },
+  "addCookie": {
+    "message": "Cookie"
+  },
+  "deleteCookie": {
+    "message": "Удалить запись Cookie"
+  },
+  "toggleCookie": {
+    "message": "Включить или выключить запись Cookie"
+  },
+  "cookieNameLabel": {
+    "message": "Имя Cookie"
+  },
+  "cookieValueLabel": {
+    "message": "Значение Cookie"
+  },
+  "cookieDomainLabel": {
+    "message": "Domain"
+  },
+  "cookiePathLabel": {
+    "message": "Path"
+  },
+  "cookieExpiresLabel": {
+    "message": "Expires"
+  },
+  "cookieMaxAgeLabel": {
+    "message": "Max-Age"
+  },
+  "cookieSameSiteLabel": {
+    "message": "SameSite"
+  },
+  "cookieSecureLabel": {
+    "message": "Secure"
+  },
+  "cookieHttpOnlyLabel": {
+    "message": "HttpOnly"
+  },
+  "cookiePartitionedLabel": {
+    "message": "Partitioned"
+  },
+  "cookieSameSiteDefault": {
+    "message": "Не указан"
+  },
+  "cookieConditionPlaceholder": {
+    "message": "Условие: домен, URL, маска или регулярка"
+  },
+  "cookieNote": {
+    "message": "Заметка к Cookie"
+  },
+  "cookieRequestDirection": {
+    "message": "Запрос (Cookie)"
+  },
+  "cookieResponseDirection": {
+    "message": "Ответ (Set-Cookie)"
+  },
+  "cookieRemoveHint": {
+    "message": "Удаление очищает весь заголовок Cookie или Set-Cookie на подходящих запросах, а не отдельную пару."
+  },
+  "cookieNameRequired": {
+    "message": "Укажите имя Cookie"
+  },
+  "cookieNameInvalid": {
+    "message": "Имя Cookie содержит недопустимые символы"
+  },
+  "cookieValueInvalid": {
+    "message": "Значение Cookie содержит недопустимые символы"
+  },
+  "cookieDomainInvalid": {
+    "message": "Укажите корректный домен Cookie"
+  },
+  "cookiePathInvalid": {
+    "message": "Path должен начинаться с /"
+  },
+  "cookieExpiresInvalid": {
+    "message": "Укажите корректную дату или дату в формате ISO"
+  },
+  "cookieMaxAgeInvalid": {
+    "message": "Max-Age должен быть целым числом"
+  },
+  "cookiePartitionedSecure": {
+    "message": "Partitioned требует Secure"
+  },
+  "cookiesEmpty": {
+    "message": "Записей Cookie пока нет"
+  },
+  "addCsp": {
+    "message": "Политика CSP"
+  },
+  "deleteCsp": {
+    "message": "Удалить политику CSP"
+  },
+  "toggleCsp": {
+    "message": "Включить или выключить политику CSP"
+  },
+  "cspModeLabel": {
+    "message": "Режим"
+  },
+  "cspModeEnforce": {
+    "message": "Enforce"
+  },
+  "cspModeReportOnly": {
+    "message": "Report-Only"
+  },
+  "cspConditionPlaceholder": {
+    "message": "Условие: домен, URL, маска или регулярка"
+  },
+  "cspExtraLabel": {
+    "message": "Дополнительные директивы"
+  },
+  "cspExtraPlaceholder": {
+    "message": "upgrade-insecure-requests; report-uri /csp"
+  },
+  "cspPreviewLabel": {
+    "message": "Итоговая строка"
+  },
+  "cspNote": {
+    "message": "Заметка к CSP"
+  },
+  "cspEmpty": {
+    "message": "Укажите хотя бы одну директиву CSP"
+  },
+  "cspControlChars": {
+    "message": "Директивы CSP не могут содержать управляющие символы"
+  },
+  "cspSemicolon": {
+    "message": "Уберите точку с запятой из значения директивы: директивы разделяются автоматически"
+  },
+  "cspDirectiveInvalid": {
+    "message": "Некорректное имя директивы CSP: «$1»"
+  },
+  "cspEmptyList": {
+    "message": "Политик CSP пока нет"
+  },
+  "testerRedirects": {
+    "message": "Срабатывающие редиректы"
+  },
+  "testerCookies": {
+    "message": "Срабатывающие Cookie"
+  },
+  "testerCsp": {
+    "message": "Срабатывающие CSP"
+  },
+  "testerRedirectLine": {
+    "message": "$1 → $2"
   }
 }

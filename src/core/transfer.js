@@ -32,6 +32,10 @@ import {
 } from './conditions.js';
 import { ValidationUtils } from './validation.js';
 import { t } from './i18n.js';
+import { normalizeHeaderOperation, headerOperationError } from './operations.js';
+import { normalizeCookie, validateCookie } from './cookies.js';
+import { normalizeCsp, validateCsp } from './csp.js';
+import { normalizeRedirect, validateRedirect } from './redirects.js';
 
 export const TRANSFER_FORMAT = 'headerkit';
 export const TRANSFER_VERSION = 1;
@@ -44,15 +48,19 @@ function cleanHeader(header) {
     note: String(header.note ?? ''),
     enabled: header.enabled !== false,
     direction: header.direction === 'response' ? 'response' : 'request',
-    operation: header.operation || 'set'
+    operation: normalizeHeaderOperation(header.operation)
   };
 }
 
 function isExportableHeader(header) {
   const name = String(header?.name || '').trim();
+  const direction = header.direction === 'response' ? 'response' : 'request';
+  const operation = normalizeHeaderOperation(header.operation);
   return !!name
     && !ValidationUtils.validateHeaderName(name).length
-    && !ValidationUtils.validateHeaderValue(header?.value ?? '').length;
+    && !headerOperationError(direction, operation, name)
+    && (operation === 'remove'
+      || !ValidationUtils.validateHeaderValue(header?.value ?? '').length);
 }
 
 function cleanCondition(condition) {
@@ -98,6 +106,46 @@ export function allSetsFileName(date = new Date()) {
   return `headerkit-all-${stamp}.json`;
 }
 
+function cleanRedirect(redirect) {
+  return {
+    target: String(redirect.target || '').trim(),
+    note: String(redirect.note ?? ''),
+    enabled: redirect.enabled !== false,
+    condition: cleanCondition(redirect.condition)
+  };
+}
+
+function cleanCookie(cookie) {
+  return {
+    enabled: cookie.enabled !== false,
+    direction: cookie.direction,
+    operation: cookie.operation,
+    name: cookie.name,
+    value: cookie.value,
+    domain: cookie.domain,
+    path: cookie.path,
+    expires: cookie.expires,
+    maxAge: cookie.maxAge,
+    sameSite: cookie.sameSite,
+    secure: cookie.secure,
+    httpOnly: cookie.httpOnly,
+    partitioned: cookie.partitioned,
+    note: cookie.note,
+    condition: cleanCondition(cookie.condition)
+  };
+}
+
+function cleanCsp(rule) {
+  return {
+    enabled: rule.enabled !== false,
+    mode: rule.mode,
+    directives: { ...rule.directives },
+    extra: rule.extra,
+    note: rule.note,
+    condition: cleanCondition(rule.condition)
+  };
+}
+
 function serializeSetData(set) {
   const source = new HeaderSet(
     typeof set?.toJSON === 'function' ? set.toJSON() : set
@@ -106,12 +154,25 @@ function serializeSetData(set) {
   const conditions = source.conditions
     .filter(isExportableCondition)
     .map(cleanCondition);
-  return {
+  const data = {
     name: source.name,
     active: source.active,
     headers,
     conditions
   };
+  const redirects = (source.redirects || [])
+    .filter(redirect => !validateRedirect(redirect))
+    .map(cleanRedirect);
+  const cookies = (source.cookies || [])
+    .filter(cookie => !validateCookie(cookie))
+    .map(cleanCookie);
+  const csp = (source.csp || [])
+    .filter(rule => !validateCsp(rule))
+    .map(cleanCsp);
+  if (redirects.length) data.redirects = redirects;
+  if (cookies.length) data.cookies = cookies;
+  if (csp.length) data.csp = csp;
+  return data;
 }
 
 export function serializeSet(set) {
@@ -155,6 +216,29 @@ function parseSetData(raw, { requireHeaders = true, forceActive = false } = {}) 
 
   let headerCount = 0;
   let conditionCount = 0;
+  const validateItemCondition = condition => {
+    const expression = String(condition?.expression || '').trim();
+    if (isAllRequestsMatch(condition)
+      || (!expression && !hasConditionConstraints(condition))) {
+      return createAllRequestsMatch(condition || {});
+    }
+    const normalized = normalizeRequestMatch({
+      ...condition,
+      expression,
+      runtimeValidationReason: ''
+    });
+    if (!normalized.validation.valid) {
+      throw new Error(t('importInvalidCondition', [
+        expression || t('allRequests'),
+        normalized.validation.reason || t('filterInvalidHostOrUrl')
+      ]));
+    }
+    conditionCount += 1;
+    if (conditionCount > RequestFilterLimits.MAX_FILTERS_PER_PROFILE) {
+      throw new Error(t('setConditionLimit', RequestFilterLimits.MAX_FILTERS_PER_PROFILE));
+    }
+    return normalized;
+  };
   for (const rule of set.rules) {
     const headers = [];
     rule.headers.forEach((header, index) => {
@@ -169,12 +253,20 @@ function parseSetData(raw, { requireHeaders = true, forceActive = false } = {}) 
       if (nameErrors.length) {
         throw new Error(t('importInvalidHeader', [name, nameErrors.join(', ')]));
       }
-      const valueErrors = ValidationUtils.validateHeaderValue(value);
-      if (valueErrors.length) {
-        throw new Error(t('importInvalidHeader', [name, valueErrors.join(', ')]));
+      const direction = header.direction === 'response' ? 'response' : 'request';
+      const operation = normalizeHeaderOperation(header.operation);
+      const operationError = headerOperationError(direction, operation, name);
+      if (operationError) {
+        throw new Error(t('importInvalidHeader', [name, operationError]));
+      }
+      if (operation !== 'remove') {
+        const valueErrors = ValidationUtils.validateHeaderValue(value);
+        if (valueErrors.length) {
+          throw new Error(t('importInvalidHeader', [name, valueErrors.join(', ')]));
+        }
       }
       headerCount += 1;
-      headers.push({ ...header, name, value });
+      headers.push({ ...header, name, value, direction, operation });
     });
     rule.headers = headers;
 
@@ -203,7 +295,44 @@ function parseSetData(raw, { requireHeaders = true, forceActive = false } = {}) 
     rule.conditions = conditions.length ? conditions : [createAllRequestsMatch()];
   }
 
-  if (requireHeaders && !headerCount) throw new Error(t('importNoHeaders'));
+  const redirects = [];
+  for (const raw of (Array.isArray(set.redirects) ? set.redirects : [])) {
+    const redirect = normalizeRedirect(raw);
+    if (!redirect.target && !String(redirect.condition?.expression || '').trim()
+      && !hasConditionConstraints(redirect.condition)) continue;
+    redirect.condition = validateItemCondition(redirect.condition);
+    const error = validateRedirect(redirect);
+    if (error) throw new Error(t('importInvalidRedirect', error));
+    redirects.push(redirect);
+  }
+  set.redirects = redirects;
+
+  const cookies = [];
+  for (const raw of (Array.isArray(set.cookies) ? set.cookies : [])) {
+    const cookie = normalizeCookie(raw);
+    if (cookie.operation !== 'remove' && !cookie.name && !cookie.value) continue;
+    cookie.condition = validateItemCondition(cookie.condition);
+    const error = validateCookie(cookie);
+    if (error) throw new Error(t('importInvalidCookie', error));
+    cookies.push(cookie);
+  }
+  set.cookies = cookies;
+
+  const csp = [];
+  for (const raw of (Array.isArray(set.csp) ? set.csp : [])) {
+    const rule = normalizeCsp(raw);
+    const hasDirectives = Object.keys(rule.directives).length > 0
+      || !!rule.extra;
+    if (!hasDirectives) continue;
+    rule.condition = validateItemCondition(rule.condition);
+    const error = validateCsp(rule);
+    if (error) throw new Error(t('importInvalidCsp', error));
+    csp.push(rule);
+  }
+  set.csp = csp;
+
+  const contentCount = headerCount + redirects.length + cookies.length + csp.length;
+  if (requireHeaders && !contentCount) throw new Error(t('importNoHeaders'));
   return set;
 }
 

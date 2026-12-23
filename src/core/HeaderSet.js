@@ -4,6 +4,10 @@ import {
   getUserRequestMatches,
   normalizeRequestMatch
 } from './conditions.js';
+import { normalizeHeaderOperation } from './operations.js';
+import { normalizeRedirect } from './redirects.js';
+import { normalizeCookie } from './cookies.js';
+import { normalizeCsp } from './csp.js';
 
 export const SET_SCHEMA_VERSION = 3;
 
@@ -22,7 +26,7 @@ function normalizeHeader(data = {}) {
   return {
     id: data.id || makeId('header'),
     direction,
-    operation: data.operation || 'set',
+    operation: normalizeHeaderOperation(data.operation),
     name: String(data.name || ''),
     value: String(data.value ?? ''),
     note: String(data.note ?? data.comment ?? '').replace(/[\r\n\u2028\u2029]+/g, ' '),
@@ -96,6 +100,15 @@ export class HeaderSet {
     this.rules = Array.isArray(data.rules) && data.rules.length
       ? data.rules.map(rule => normalizeRule(rule))
       : [normalizeRule({}, data)];
+    this.redirects = Array.isArray(data.redirects)
+      ? data.redirects.map(normalizeRedirect)
+      : [];
+    this.cookies = Array.isArray(data.cookies)
+      ? data.cookies.map(normalizeCookie)
+      : [];
+    this.csp = Array.isArray(data.csp)
+      ? data.csp.map(normalizeCsp)
+      : [];
     this.createdAt = data.createdAt || Date.now();
     this.updatedAt = data.updatedAt || Date.now();
   }
@@ -145,7 +158,7 @@ export class HeaderSet {
   }
 
   toJSON() {
-    return {
+    const data = {
       schemaVersion: SET_SCHEMA_VERSION,
       id: this.id,
       name: this.name,
@@ -161,6 +174,10 @@ export class HeaderSet {
       createdAt: this.createdAt,
       updatedAt: this.updatedAt
     };
+    if (this.redirects.length) data.redirects = this.redirects.map(item => ({ ...item }));
+    if (this.cookies.length) data.cookies = this.cookies.map(item => ({ ...item }));
+    if (this.csp.length) data.csp = this.csp.map(item => ({ ...item }));
+    return data;
   }
 
   static fromJSON(data) {
@@ -181,6 +198,14 @@ export class HeaderSet {
       conditions: rule.conditions.map(condition => ({ ...condition, id: makeId('match') })),
       headers: rule.headers.map(header => ({ ...header, id: makeId('header') }))
     }));
+    const withNewCondition = item => ({
+      ...item,
+      id: makeId('item'),
+      condition: { ...(item.condition || {}), id: makeId('match') }
+    });
+    copy.redirects = copy.redirects.map(withNewCondition);
+    copy.cookies = copy.cookies.map(withNewCondition);
+    copy.csp = copy.csp.map(withNewCondition);
     return copy;
   }
 }
