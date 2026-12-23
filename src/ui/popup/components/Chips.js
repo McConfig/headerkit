@@ -30,6 +30,9 @@ export function renderSetMenu(app) {
     </button>
     <button class="hk-menu-item is-danger hk-delete-set" type="button">${app.escape(t('delete'))}</button>
     <div class="hk-menu-sep"></div>
+    <button class="hk-menu-item hk-export-all-sets" type="button">${app.escape(t('exportAllSets'))}</button>
+    ${app.canUndoImport ? `<button class="hk-menu-item hk-undo-import" type="button">${app.escape(t('undoImport'))}</button>` : ''}
+    <div class="hk-menu-sep"></div>
     <div class="hk-menu-head">${t('displayHeading')}</div>
     <button class="hk-menu-item hk-toggle-notes" type="button"
       role="menuitemcheckbox" aria-checked="${app.showNotes}">

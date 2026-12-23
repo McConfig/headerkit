@@ -15,19 +15,64 @@
     "message": "Экспорт"
   },
   "importJsonTitle": {
-    "message": "Импортировать набор из JSON"
+    "message": "Импортировать наборы из JSON"
   },
   "exportJsonTitle": {
-    "message": "Экспортировать набор в JSON"
+    "message": "Экспортировать текущий набор в JSON"
   },
   "imported": {
     "message": "Набор импортирован"
+  },
+  "importedSets": {
+    "message": "Импортировано наборов: $1"
   },
   "exported": {
     "message": "Файл сохранён"
   },
   "importFailed": {
     "message": "Не удалось импортировать набор"
+  },
+  "exportAllSets": {
+    "message": "Экспортировать все наборы"
+  },
+  "undoImport": {
+    "message": "Отменить импорт"
+  },
+  "importUndone": {
+    "message": "Импорт отменён"
+  },
+  "importUndoFailed": {
+    "message": "Не удалось отменить импорт"
+  },
+  "nothingToUndo": {
+    "message": "Нет импорта для отмены"
+  },
+  "importNoSets": {
+    "message": "В файле нет наборов"
+  },
+  "importTooManySets": {
+    "message": "В файле не может быть больше $1 наборов"
+  },
+  "importConflictTitle": {
+    "message": "Совпадения имён наборов"
+  },
+  "importConflictBody": {
+    "message": "Имена некоторых наборов совпадают с уже существующими. Выберите действие для каждого имени:"
+  },
+  "importConflictReplace": {
+    "message": "Заменить существующий"
+  },
+  "importConflictRename": {
+    "message": "Импортировать с новым именем"
+  },
+  "importConflictCopy": {
+    "message": "Добавить копию"
+  },
+  "importConfirm": {
+    "message": "Импортировать"
+  },
+  "importCancel": {
+    "message": "Отмена"
   },
   "importInvalidJson": {
     "message": "Файл не является корректным JSON"
@@ -215,6 +260,18 @@
   "enterValidUrl": {
     "message": "Введите корректный URL или домен"
   },
+  "testMethodLabel": {
+    "message": "Метод запроса"
+  },
+  "testResourceTypeLabel": {
+    "message": "Тип ресурса"
+  },
+  "testPageLabel": {
+    "message": "URL страницы (инициатор)"
+  },
+  "testPagePlaceholder": {
+    "message": "https://example.com/ (необязательно)"
+  },
   "matchesAllRequests": {
     "message": "Совпадает со всеми запросами — активных фильтров нет"
   },
@@ -227,11 +284,113 @@
   "noRuleMatches": {
     "message": "Ни одно правило не совпадает с этим URL"
   },
+  "testerFiredSets": {
+    "message": "Срабатывающие наборы"
+  },
+  "testerFinalHeaders": {
+    "message": "Итоговые заголовки"
+  },
+  "testerNoHeaders": {
+    "message": "Заголовки не добавляются"
+  },
+  "testerConflicts": {
+    "message": "Конфликты"
+  },
+  "testerNoConflicts": {
+    "message": "Конфликтов нет"
+  },
+  "testerConflictLine": {
+    "message": "$1: «$2» = $3 → победит «$4» = $5"
+  },
+  "testerConditionAllRequests": {
+    "message": "Все запросы"
+  },
+  "requestDirection": {
+    "message": "Запрос"
+  },
+  "responseDirection": {
+    "message": "Ответ"
+  },
   "regexTestingUnavailable": {
     "message": "Проверка регулярного выражения недоступна"
   },
   "filterTooComplex": {
     "message": "Фильтр слишком сложный для безопасной проверки"
+  },
+  "constraintsToggle": {
+    "message": "Дополнительные ограничения"
+  },
+  "constraintsNone": {
+    "message": "Без дополнительных ограничений"
+  },
+  "methodsLabel": {
+    "message": "Методы запроса"
+  },
+  "resourceTypesLabel": {
+    "message": "Типы ресурсов"
+  },
+  "partyLabel": {
+    "message": "Домен запроса"
+  },
+  "partyAny": {
+    "message": "Любой домен"
+  },
+  "partyFirst": {
+    "message": "Свой домен"
+  },
+  "partyThird": {
+    "message": "Сторонний домен"
+  },
+  "excludedDomainsLabel": {
+    "message": "Исключить домены"
+  },
+  "excludedDomainsPlaceholder": {
+    "message": "example.com, *.other.com"
+  },
+  "excludedDomainsHint": {
+    "message": "Через запятую; поддомены учитываются автоматически"
+  },
+  "excludedShort": {
+    "message": "кроме"
+  },
+  "resourceMainFrame": {
+    "message": "Страница"
+  },
+  "resourceSubFrame": {
+    "message": "Фрейм"
+  },
+  "resourceStylesheet": {
+    "message": "Стили"
+  },
+  "resourceScript": {
+    "message": "Скрипт"
+  },
+  "resourceImage": {
+    "message": "Изображение"
+  },
+  "resourceFont": {
+    "message": "Шрифт"
+  },
+  "resourceObject": {
+    "message": "Объект"
+  },
+  "resourceXmlhttprequest": {
+    "message": "XHR/Fetch"
+  },
+  "resourcePing": {
+    "message": "Ping"
+  },
+  "resourceCspReport": {
+    "message": "CSP-отчёт"
+  },
+  "resourceMedia": {
+    "message": "Медиа"
+  },
+  "resourceWebsocket": {
+    "message": "WebSocket"
+  },
+  "resourceOther": {
+    "message": "Другое"
   },
   "addHeader": {
     "message": "Заголовок"
@@ -394,5 +553,8 @@
   },
   "regexInvalid": {
     "message": "Некорректное регулярное выражение"
+  },
+  "filterInvalidExcludedDomain": {
+    "message": "Некорректный домен в исключениях: «$1»"
   }
 }

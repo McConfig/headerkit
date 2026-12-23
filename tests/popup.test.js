@@ -767,8 +767,11 @@ describe('popup persistence', () => {
     testerInput.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('urlTesterRun').click();
 
-    expect(document.getElementById('urlTesterResult').textContent)
-      .toBe('Совпадает со всеми запросами — активных фильтров нет');
+    const testerResult = document.getElementById('urlTesterResult');
+    expect(testerResult.textContent)
+      .toContain('Совпадает со всеми запросами — активных фильтров нет');
+    expect(testerResult.textContent).toContain('Срабатывающие наборы');
+    expect(testerResult.textContent).toContain('X-Test: value');
   });
 
   test('disables Add filter at the per-Profile limit', async () => {
@@ -849,7 +852,8 @@ describe('popup persistence', () => {
           data: {
             type: 'started',
             runId: message.runId,
-            filterId: message.filters[0].id
+            filterId: message.sets[0].conditions[0].id,
+            setId: message.sets[0].id
           }
         });
       }

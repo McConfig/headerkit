@@ -3,16 +3,70 @@
  */
 import { t } from '../../../core/i18n.js';
 import {
+  HTTP_METHODS,
+  isValidExcludedDomain,
   normalizeRequestMatch,
-  requestMatchMatchesUrl
+  requestMatchMatchesUrl,
+  RESOURCE_TYPES
 } from '../../../core/conditions.js';
 import { activeConditions } from '../state.js';
+
+const RESOURCE_TYPE_KEYS = {
+  main_frame: 'resourceMainFrame',
+  sub_frame: 'resourceSubFrame',
+  stylesheet: 'resourceStylesheet',
+  script: 'resourceScript',
+  image: 'resourceImage',
+  font: 'resourceFont',
+  object: 'resourceObject',
+  xmlhttprequest: 'resourceXmlhttprequest',
+  ping: 'resourcePing',
+  csp_report: 'resourceCspReport',
+  media: 'resourceMedia',
+  websocket: 'resourceWebsocket',
+  other: 'resourceOther'
+};
+
+export function resourceTypeLabel(type) {
+  return t(RESOURCE_TYPE_KEYS[type] || type);
+}
+
+export function constraintParts(condition) {
+  const normalized = normalizeRequestMatch(condition);
+  const parts = [];
+  if (normalized.methods.length) parts.push(normalized.methods.join(', '));
+  if (normalized.resourceTypes.length) {
+    parts.push(normalized.resourceTypes.map(resourceTypeLabel).join(', '));
+  }
+  if (normalized.party === 'first') parts.push(t('partyFirst'));
+  if (normalized.party === 'third') parts.push(t('partyThird'));
+  if (normalized.excludedDomains.length) {
+    parts.push(`${t('excludedShort')}: ${normalized.excludedDomains.join(', ')}`);
+  }
+  return parts;
+}
+
+export function conditionLabel(condition) {
+  const normalized = normalizeRequestMatch(condition);
+  const expression = String(normalized.expression || '').trim();
+  const parts = constraintParts(normalized);
+  const base = expression || t('allRequests');
+  return parts.length ? `${base} (${parts.join(' · ')})` : base;
+}
 
 export function summaryText(app) {
   const active = activeConditions(app.currentSet?.conditions || []);
   if (!active.length) return t('allRequests');
-  const first = String(active[0].expression).trim();
+  const first = conditionLabel(active[0]);
   return `${first}${active.length > 1 ? `  +${active.length - 1}` : ''}`;
+}
+
+function tabRequest(app) {
+  return {
+    method: 'GET',
+    resourceType: 'main_frame',
+    initiatorUrl: app.currentTabUrl
+  };
 }
 
 export function conditionTag(app) {
@@ -27,7 +81,9 @@ export function conditionTag(app) {
   }
   if (active
     .filter(condition => condition.effectiveType !== 'regex')
-    .some(condition => requestMatchMatchesUrl(condition, app.currentTabUrl))) {
+    .some(condition =>
+      requestMatchMatchesUrl(condition, app.currentTabUrl, tabRequest(app))
+    )) {
     return `<span class="hk-tag hk-tag-on"><i></i>${t('activeOnThisTab')}</span>`;
   }
   if (active.some(condition => condition.effectiveType === 'regex')) {
@@ -86,6 +142,65 @@ function renderSuggestions(app) {
   `;
 }
 
+function renderConstraints(app, condition, normalized, index, paused) {
+  const disabled = paused ? 'disabled' : '';
+  const methods = HTTP_METHODS.map(method => `
+    <label class="hk-constraint-option">
+      <input type="checkbox" class="hk-method-check" value="${method}"
+        ${normalized.methods.includes(method) ? 'checked' : ''} ${disabled}>
+      <span>${method}</span>
+    </label>
+  `).join('');
+  const resourceTypes = RESOURCE_TYPES.map(type => `
+    <label class="hk-constraint-option">
+      <input type="checkbox" class="hk-resource-check" value="${type}"
+        ${normalized.resourceTypes.includes(type) ? 'checked' : ''} ${disabled}>
+      <span>${app.escape(resourceTypeLabel(type))}</span>
+    </label>
+  `).join('');
+  const partyOptions = [
+    ['any', t('partyAny')],
+    ['first', t('partyFirst')],
+    ['third', t('partyThird')]
+  ].map(([value, label]) => `
+    <option value="${value}" ${normalized.party === value ? 'selected' : ''}>${app.escape(label)}</option>
+  `).join('');
+  const parts = constraintParts(normalized);
+  const summary = parts.length
+    ? `${t('constraintsToggle')}: ${app.escape(parts.join(' · '))}`
+    : t('constraintsToggle');
+  const open = app.expandedConditions?.has(condition.id) ? 'open' : '';
+  const excludedId = `hk-condition-excluded-${index}`;
+  return `
+    <details class="hk-condition-extra" ${open}>
+      <summary class="hk-condition-extra-summary">${summary}</summary>
+      <div class="hk-constraint-group">
+        <div class="hk-constraint-title">${t('methodsLabel')}</div>
+        <div class="hk-constraint-options">${methods}</div>
+      </div>
+      <div class="hk-constraint-group">
+        <div class="hk-constraint-title">${t('resourceTypesLabel')}</div>
+        <div class="hk-constraint-options">${resourceTypes}</div>
+      </div>
+      <div class="hk-constraint-group">
+        <label class="hk-constraint-title" for="hk-condition-party-${index}">${t('partyLabel')}</label>
+        <select id="hk-condition-party-${index}" class="hk-input hk-condition-party" ${disabled}>
+          ${partyOptions}
+        </select>
+      </div>
+      <div class="hk-constraint-group">
+        <label class="hk-constraint-title" for="${excludedId}">${t('excludedDomainsLabel')}</label>
+        <input id="${excludedId}" class="hk-input hk-condition-excluded"
+          value="${app.escape(normalized.excludedDomains.join(', '))}"
+          placeholder="${app.escape(t('excludedDomainsPlaceholder'))}"
+          aria-invalid="${normalized.excludedDomains.some(domain => !isValidExcludedDomain(domain)) ? 'true' : 'false'}"
+          autocomplete="off" ${disabled}>
+        <span class="hk-constraint-hint">${t('excludedDomainsHint')}</span>
+      </div>
+    </details>
+  `;
+}
+
 export function renderConditionRows(app) {
   const { currentSet: set, ui } = app;
   if (!set) return '';
@@ -100,7 +215,7 @@ export function renderConditionRows(app) {
   return set.conditions.map((condition, index) => {
     const expression = String(condition.expression || '');
     const normalized = normalizeRequestMatch(condition);
-    const invalid = !!expression.trim() && !normalized.validation.valid;
+    const invalid = !normalized.validation.valid;
     const errorId = `hk-condition-error-${index}`;
     const errorReason = invalid ? normalized.validation.reason : '';
     const matches = showMarks && app.testMatchedConditions.has(condition.id);
@@ -115,7 +230,8 @@ export function renderConditionRows(app) {
         <input class="hk-input hk-condition-input" value="${app.escape(expression)}"
           placeholder="${app.escape(t('conditionPlaceholder'))}"
           aria-label="${app.escape(t('conditionLabel'))}"
-          aria-invalid="${invalid}" aria-describedby="${errorId}"
+          aria-invalid="${!!expression.trim() && invalid ? 'true' : 'false'}"
+          aria-describedby="${errorId}"
           autocomplete="off" ${ui.paused ? 'disabled' : ''}>
         <button class="hk-remove hk-remove-condition" type="button"
           aria-label="${app.escape(t('deleteCondition'))}" title="${app.escape(t('delete'))}"
@@ -123,6 +239,7 @@ export function renderConditionRows(app) {
         <div class="hk-condition-error" id="${errorId}" ${errorReason ? '' : 'hidden'}>${
   app.escape(errorReason)
 }</div>
+        ${renderConstraints(app, condition, normalized, index, ui.paused)}
         ${renderSuggestions(app)}
       </div>
     `;

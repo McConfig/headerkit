@@ -3,31 +3,15 @@ import { StorageService } from './storage.js';
 import {
   buildRequestCondition,
   createAllRequestsMatch,
+  hasConditionConstraints,
   isAllRequestsMatch,
   RequestFilterLimits,
-  normalizeRequestMatch
+  normalizeRequestMatch,
+  RESOURCE_TYPES
 } from '../core/conditions.js';
 import { ValidationUtils } from './validation.js';
 import { t } from './i18n.js';
 
-// Match every resource type supported by our Chrome/Edge 88 baseline. Keeping
-// this explicit also includes main-frame navigations, which Chrome excludes
-// from the native DNR default when resourceTypes is omitted.
-const RESOURCE_TYPES = [
-  'main_frame',
-  'sub_frame',
-  'stylesheet',
-  'script',
-  'image',
-  'font',
-  'object',
-  'xmlhttprequest',
-  'ping',
-  'csp_report',
-  'media',
-  'websocket',
-  'other'
-];
 const DEFAULT_UI_STATE = {
   selectedSetId: '',
   showNotes: false,
@@ -38,6 +22,7 @@ const DEFAULT_UI_STATE = {
 const STORAGE_KEYS = {
   sets: 'sets',
   uiState: 'uiState',
+  importSnapshot: 'importSnapshot',
   legacySets: 'configs',
   legacyUiState: 'popupState'
 };
@@ -72,12 +57,46 @@ export class SetStore {
     this.storage = new StorageService();
     this.sets = [];
     this.uiState = { ...DEFAULT_UI_STATE };
+    this.importSnapshot = null;
     this._ruleUpdatePromise = Promise.resolve();
   }
 
   async init() {
-    await Promise.all([this.loadSets(), this.loadUiState()]);
+    await Promise.all([
+      this.loadSets(),
+      this.loadUiState(),
+      this.loadImportSnapshot()
+    ]);
     await this.ensureUiState();
+  }
+
+  async loadImportSnapshot() {
+    try {
+      const snapshot = await this.storage.get(STORAGE_KEYS.importSnapshot);
+      this.importSnapshot = snapshot
+        && typeof snapshot === 'object'
+        && Array.isArray(snapshot.sets)
+        ? snapshot
+        : null;
+    } catch (error) {
+      console.error('Failed to load import snapshot:', error);
+      this.importSnapshot = null;
+    }
+  }
+
+  async captureImportSnapshot() {
+    const snapshot = {
+      sets: this.sets.map(set => set.toJSON()),
+      uiState: { ...this.uiState }
+    };
+    this.importSnapshot = snapshot;
+    try {
+      await this.storage.set(STORAGE_KEYS.importSnapshot, snapshot);
+    } catch (error) {
+      // Снимок в памяти всё равно позволит отменить импорт до перезапуска.
+      console.warn('Failed to persist import snapshot:', error?.message || error);
+    }
+    return snapshot;
   }
 
   async loadSets() {
@@ -171,7 +190,8 @@ export class SetStore {
       sets: this.sets,
       selectedSetId: this.uiState.selectedSetId,
       showNotes: this.uiState.showNotes === true,
-      notesPreferenceSet: this.uiState.notesPreferenceSet === true
+      notesPreferenceSet: this.uiState.notesPreferenceSet === true,
+      canUndoImport: !!this.importSnapshot
     };
   }
 
@@ -214,7 +234,8 @@ export class SetStore {
     const hasFilterContent = (profile.rules || []).some(rule =>
       (rule.conditions || []).some(match =>
         !isAllRequestsMatch(match)
-        && String(match?.expression || '').trim()
+        && (String(match?.expression || '').trim()
+          || hasConditionConstraints(match))
       )
     );
     const hasPageMatchContent = (profile.pageMatches || []).some(match =>
@@ -227,6 +248,7 @@ export class SetStore {
   }
 
   async importSet(configData) {
+    await this.captureImportSnapshot();
     const replaceable = this.replaceableEmptySet();
     if (!replaceable) return this.addSet(configData);
 
@@ -234,6 +256,105 @@ export class SetStore {
     this.uiState.selectedSetId = imported.id;
     await this.saveUiState();
     return imported;
+  }
+
+  uniqueImportedName(sourceName) {
+    const existing = new Set(this.sets.map(set => set.name.trim().toLowerCase()));
+    const base = `${sourceName} (импорт)`;
+    if (!existing.has(base.toLowerCase())) return base;
+    let index = 2;
+    while (existing.has(`${base} ${index}`.toLowerCase())) index += 1;
+    return `${base} ${index}`;
+  }
+
+  /**
+   * Импортирует несколько наборов. Совпадения имён разрешаются по карте
+   * resolutions: replace — заменить существующий набор, rename — добавить
+   * с уникальным именем, copy — добавить копию с тем же именем.
+   */
+  async importSets(configs = [], resolutions = {}) {
+    const list = Array.isArray(configs) ? configs : [];
+    if (!list.length) throw new Error(t('importNoSets'));
+    if (list.length > RequestFilterLimits.MAX_SETS_PER_FILE) {
+      throw new Error(t('importTooManySets', RequestFilterLimits.MAX_SETS_PER_FILE));
+    }
+
+    const previousSets = this.sets.slice();
+    const previousUiState = { ...this.uiState };
+    await this.captureImportSnapshot();
+    this.sets = this.sets.slice();
+    const importedIds = [];
+    try {
+      for (const configData of list) {
+        const incomingName = String(configData?.name ?? '').trim()
+          || 'Без названия';
+        const nameKey = incomingName.toLowerCase();
+        const existing = this.sets.find(set =>
+          set.name.trim().toLowerCase() === nameKey
+        );
+        const resolution = existing
+          ? (resolutions?.[nameKey] || 'rename')
+          : '';
+        if (existing && resolution === 'replace') {
+          const updated = await this.updateSet(existing.id, {
+            ...configData,
+            name: incomingName
+          });
+          importedIds.push(updated.id);
+          continue;
+        }
+        const name = existing && resolution === 'rename'
+          ? this.uniqueImportedName(incomingName)
+          : incomingName;
+        const profile = new HeaderSet({
+          ...configData,
+          id: undefined,
+          name
+        });
+        this.assertSetConditionLimit(profile);
+        this.sets.push(profile);
+        importedIds.push(profile.id);
+      }
+      if (importedIds.length) this.uiState.selectedSetId = importedIds[0];
+      await Promise.all([this.saveSets(), this.saveUiState()]);
+    } catch (error) {
+      this.sets = previousSets;
+      this.uiState = previousUiState;
+      try {
+        await Promise.all([this.saveSets(), this.saveUiState()]);
+      } catch (_) {
+        // Исходное состояние всё равно восстановлено в памяти.
+      }
+      throw error;
+    }
+    return this.getState();
+  }
+
+  async undoImport() {
+    if (!this.importSnapshot) throw new Error(t('nothingToUndo'));
+    const snapshot = this.importSnapshot;
+    const previousSets = this.sets;
+    const previousUiState = { ...this.uiState };
+    this.sets = (snapshot.sets || []).map(data => HeaderSet.fromJSON(data));
+    this.uiState = {
+      ...DEFAULT_UI_STATE,
+      ...(snapshot.uiState || {})
+    };
+    await this.ensureUiState();
+    try {
+      await Promise.all([this.saveSets(), this.saveUiState()]);
+    } catch (error) {
+      this.sets = previousSets;
+      this.uiState = previousUiState;
+      throw error;
+    }
+    this.importSnapshot = null;
+    try {
+      await this.storage.remove(STORAGE_KEYS.importSnapshot);
+    } catch (error) {
+      console.warn('Failed to remove import snapshot:', error?.message || error);
+    }
+    return this.getState();
   }
 
   async updateSet(id, configData) {

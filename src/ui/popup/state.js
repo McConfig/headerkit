@@ -4,6 +4,7 @@
  * пользовались одним кодом.
  */
 import {
+  hasConditionConstraints,
   normalizeRequestMatch,
   requestMatchMatchesUrl
 } from '../../core/conditions.js';
@@ -50,7 +51,8 @@ export function activeConditions(conditions = []) {
     .map(normalizeRequestMatch)
     .filter(condition =>
       condition.enabled !== false
-      && String(condition.expression || '').trim()
+      && (String(condition.expression || '').trim()
+        || hasConditionConstraints(condition))
       && condition.validation.valid
     );
 }

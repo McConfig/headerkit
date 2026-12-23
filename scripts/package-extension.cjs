@@ -9,8 +9,14 @@ const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
 const manifest = readJson(path.join(dist, 'manifest.json'));
 const production = readJson(path.join(root, 'manifest.prod.json'));
 const { version } = readJson(path.join(root, 'package.json'));
+const manifestVersion = version
+  .split('.')
+  .map(part => String(Number(part)))
+  .join('.');
 
-if (!isDeepStrictEqual(manifest, production) || manifest.version !== version) {
+if (!isDeepStrictEqual(manifest, production)
+  || manifest.version !== manifestVersion
+  || manifest.version_name !== version) {
   throw new Error('Build the current production extension before packaging: npm run build:prod');
 }
 

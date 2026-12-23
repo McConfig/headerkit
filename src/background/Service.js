@@ -265,6 +265,37 @@ export class Service {
         break;
       }
 
+      case 'importSets': {
+        const state = await this.enqueueConfigTask(async () => {
+          const result = await this.configService.importSets(
+            data?.sets,
+            data?.resolutions
+          );
+          await this.configService.updateNetworkRules();
+          await this.updateActionState();
+          return result;
+        });
+        sendResponse({
+          success: true,
+          data: this.serializeProfileState(state)
+        });
+        break;
+      }
+
+      case 'undoImport': {
+        const state = await this.enqueueConfigTask(async () => {
+          const result = await this.configService.undoImport();
+          await this.configService.updateNetworkRules();
+          await this.updateActionState();
+          return result;
+        });
+        sendResponse({
+          success: true,
+          data: this.serializeProfileState(state)
+        });
+        break;
+      }
+
       default:
         sendResponse({
           success: false,

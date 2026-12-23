@@ -199,7 +199,9 @@ test('runs multiple Profiles and limits one Profile with a Filter', async ({
   }
   await popup.locator('#urlTesterInput').fill(`${echoOrigin}/matched?check=1`);
   await popup.locator('#urlTesterRun').click();
-  await expect(popup.locator('#urlTesterResult')).toHaveText('Совпадает по 1 правилу');
+  await expect(popup.locator('#urlTesterResult')).toContainText('Совпадает по 1 правилу');
+  await expect(popup.locator('#urlTesterResult')).toContainText('Срабатывающие наборы');
+  await expect(popup.locator('#urlTesterResult')).toContainText('X-Profile-Two: two');
   await expect(popup.locator('#urlTesterResult')).toHaveClass(/is-match/);
   await popup.locator('#urlTesterDone').click();
   await expect(popup.locator('#urlTester')).toBeHidden();

@@ -11,8 +11,95 @@ export const RequestFilterLimits = Object.freeze({
   MAX_FILTERS_PER_PROFILE: 100,
   MAX_TEST_URL_LENGTH: 8192,
   MAX_SET_FILE_BYTES: 128 * 1024,
+  MAX_ALL_SETS_FILE_BYTES: 1024 * 1024,
+  MAX_SETS_PER_FILE: 200,
   REGEX_TEST_TIMEOUT_MS: 100
 });
+
+// Список методов и типов ресурсов совпадает с тем, что поддерживает
+// declarativeNetRequest в Chrome/Edge 88+. Явный список типов ресурсов также
+// включает main_frame, который Chrome не добавляет по умолчанию, если
+// resourceTypes не задан.
+export const HTTP_METHODS = Object.freeze([
+  'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'
+]);
+
+export const RESOURCE_TYPES = Object.freeze([
+  'main_frame',
+  'sub_frame',
+  'stylesheet',
+  'script',
+  'image',
+  'font',
+  'object',
+  'xmlhttprequest',
+  'ping',
+  'csp_report',
+  'media',
+  'websocket',
+  'other'
+]);
+
+export const PARTY_VALUES = Object.freeze(['any', 'first', 'third']);
+
+const DOMAIN_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+function normalizeList(value, transform) {
+  const items = Array.isArray(value)
+    ? value
+    : typeof value === 'string' ? value.split(/[\s,]+/) : [];
+  const result = [];
+  items.forEach(item => {
+    const normalized = transform(String(item ?? '').trim());
+    if (normalized && !result.includes(normalized)) result.push(normalized);
+  });
+  return result;
+}
+
+export function normalizeMethods(value) {
+  return normalizeList(value, item => {
+    const upper = item.toUpperCase();
+    return HTTP_METHODS.includes(upper) ? upper : '';
+  });
+}
+
+export function normalizeResourceTypes(value) {
+  return normalizeList(value, item => {
+    const lower = item.toLowerCase();
+    return RESOURCE_TYPES.includes(lower) ? lower : '';
+  });
+}
+
+export function normalizeExcludedDomains(value) {
+  let items;
+  if (Array.isArray(value)) items = value;
+  else if (typeof value === 'string') items = value.split(/[,\n]+/);
+  else items = [];
+  const result = [];
+  items.forEach(item => {
+    const domain = String(item ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/^\*\./, '')
+      .replace(/^\./, '')
+      .replace(/\.$/, '');
+    if (domain && !result.includes(domain)) result.push(domain);
+  });
+  return result;
+}
+
+export function isValidExcludedDomain(domain) {
+  return DOMAIN_PATTERN.test(String(domain || ''));
+}
+
+export function hasConditionConstraints(condition = {}) {
+  if (!condition || typeof condition !== 'object') return false;
+  return normalizeMethods(condition.methods).length > 0
+    || normalizeResourceTypes(condition.resourceTypes).length > 0
+    || condition.party === 'first'
+    || condition.party === 'third'
+    || normalizeExcludedDomains(condition.excludedDomains).length > 0;
+}
 
 function makeId(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
@@ -476,10 +563,15 @@ export function createAllRequestsMatch(data = {}) {
   return {
     id: data.id || makeId('match'),
     expression: '',
-    enabled: true,
+    enabled: data.enabled !== false,
     inferredType: ALL_REQUESTS,
     typeOverride: null,
     effectiveType: ALL_REQUESTS,
+    methods: [],
+    resourceTypes: [],
+    party: 'any',
+    excludedDomains: [],
+    runtimeValidationReason: '',
     validation: { valid: true, reason: '' }
   };
 }
@@ -496,19 +588,45 @@ export function normalizeRequestMatch(data = {}) {
 
   const expression = String(data.expression ?? data.value ?? '');
   const typeOverride = data.typeOverride || null;
-  const parsed = parseRequestExpression(expression, typeOverride);
+  const methods = normalizeMethods(data.methods);
+  const resourceTypes = normalizeResourceTypes(data.resourceTypes);
+  const party = data.party === 'first' || data.party === 'third'
+    ? data.party
+    : 'any';
+  const excludedDomains = normalizeExcludedDomains(data.excludedDomains);
+  const hasConstraints = methods.length > 0
+    || resourceTypes.length > 0
+    || party !== 'any'
+    || excludedDomains.length > 0;
+
+  const parsed = expression.trim()
+    ? parseRequestExpression(expression, typeOverride)
+    : hasConstraints
+      ? { valid: true, kind: 'constrained', reason: '' }
+      : { valid: false, kind: 'empty', reason: '' };
   const runtimeValidationReason = String(data.runtimeValidationReason || '');
+  const invalidExcluded = excludedDomains.find(domain =>
+    !isValidExcludedDomain(domain)
+  ) || '';
+  const exclusionReason = invalidExcluded
+    ? t('filterInvalidExcludedDomain', invalidExcluded)
+    : '';
+  const reason = runtimeValidationReason || parsed.reason || exclusionReason;
   return {
     id: data.id || makeId('match'),
     expression,
     enabled: data.enabled !== false,
     inferredType: parsed.kind,
     typeOverride,
-    effectiveType: parsed.valid ? parsed.kind : parsed.kind,
+    effectiveType: parsed.kind,
+    methods,
+    resourceTypes,
+    party,
+    excludedDomains,
     runtimeValidationReason,
     validation: {
-      valid: parsed.valid && !runtimeValidationReason,
-      reason: runtimeValidationReason || parsed.reason || ''
+      valid: parsed.valid && !invalidExcluded && !runtimeValidationReason,
+      reason
     }
   };
 }
@@ -523,7 +641,7 @@ export function ensureRequestMatches(matches = []) {
   const userMatches = normalized.filter(match => !isAllRequestsMatch(match));
   const activeMatches = userMatches.filter(match =>
     match.enabled !== false
-    && String(match.expression || '').trim()
+    && (String(match.expression || '').trim() || hasConditionConstraints(match))
     && match.validation?.valid
   );
   if (activeMatches.length) return userMatches;
@@ -541,29 +659,49 @@ function regexCondition(source, caseSensitive, resourceTypes) {
   };
 }
 
-export function buildRequestCondition(match, resourceTypes) {
+function applyConditionConstraints(condition, match) {
+  if (match.methods?.length) {
+    condition.requestMethods = match.methods.map(method => method.toLowerCase());
+  }
+  if (match.party === 'first' || match.party === 'third') {
+    condition.domainType = match.party === 'first' ? 'firstParty' : 'thirdParty';
+  }
+  if (match.excludedDomains?.length) {
+    condition.excludedRequestDomains = [...match.excludedDomains];
+  }
+  return condition;
+}
+
+export function buildRequestCondition(match, resourceTypes = RESOURCE_TYPES) {
   if (isAllRequestsMatch(match)) {
-    return { resourceTypes };
+    return { resourceTypes: [...resourceTypes] };
   }
   if (match?.enabled === false) return null;
-  if (match?.runtimeValidationReason) return null;
+  const normalized = normalizeRequestMatch(match);
+  if (normalized.enabled === false || !normalized.validation.valid) return null;
 
-  const expression = String(match?.expression || '').trim();
-  const parsed = parseRequestExpression(expression, match?.typeOverride || null);
+  const chosenTypes = normalized.resourceTypes.length
+    ? [...normalized.resourceTypes]
+    : [...resourceTypes];
+  const expression = normalized.expression.trim();
+  let condition;
+
+  if (!expression) {
+    condition = { resourceTypes: chosenTypes };
+    return applyConditionConstraints(condition, normalized);
+  }
+
+  const parsed = parseRequestExpression(expression, normalized.typeOverride || null);
   if (!parsed.valid) return null;
 
   if (parsed.kind === 'regex') {
-    return regexCondition(parsed.regexSource, parsed.caseSensitive, resourceTypes);
-  }
-
-  if (parsed.kind === 'exactHost') {
+    condition = regexCondition(parsed.regexSource, parsed.caseSensitive, chosenTypes);
+  } else if (parsed.kind === 'exactHost') {
     const hasPort = /:\d+$/.test(expression) || /^\[[0-9a-f:.]+\]:\d+$/i.test(expression);
     const host = escapeRegex(expression.replace(/\.$/, ''));
     const port = hasPort ? '' : '(?::[0-9]+)?';
-    return regexCondition(`^https?://${host}${port}(?:/|$)`, false, resourceTypes);
-  }
-
-  if (parsed.kind === 'hostWildcard') {
+    condition = regexCondition(`^https?://${host}${port}(?:/|$)`, false, chosenTypes);
+  } else if (parsed.kind === 'hostWildcard') {
     let source;
     if (expression.startsWith('*.')) {
       const domain = escapeRegex(expression.slice(2).replace(/\.$/, ''));
@@ -572,29 +710,43 @@ export function buildRequestCondition(match, resourceTypes) {
       const optionalPort = expression.includes(':') ? '' : '(?::[0-9]+)?';
       source = `^https?://${wildcardRegex(expression)}${optionalPort}(?:/|$)`;
     }
-    return regexCondition(source, false, resourceTypes);
-  }
-
-  if (parsed.kind === 'exactUrl') {
+    condition = regexCondition(source, false, chosenTypes);
+  } else if (parsed.kind === 'exactUrl') {
     try {
-      return regexCondition(`^${escapeRegex(new URL(expression).href)}$`, false, resourceTypes);
+      condition = regexCondition(`^${escapeRegex(new URL(expression).href)}$`, false, chosenTypes);
     } catch (_) {
       return null;
     }
+  } else if (parsed.kind === 'urlWildcard') {
+    condition = regexCondition(`^${wildcardRegex(expression)}$`, false, chosenTypes);
+  } else {
+    return null;
   }
 
-  if (parsed.kind === 'urlWildcard') {
-    return regexCondition(`^${wildcardRegex(expression)}$`, false, resourceTypes);
-  }
-
-  return null;
+  return applyConditionConstraints(condition, normalized);
 }
 
-export function requestMatchMatchesUrl(match, candidateUrl) {
+function sameSite(left, right) {
+  const a = String(left || '').toLowerCase().replace(/^www\./, '');
+  const b = String(right || '').toLowerCase().replace(/^www\./, '');
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (/^[0-9.]+$/.test(a) || /^[0-9a-f:]+$/i.test(a)
+    || /^[0-9.]+$/.test(b) || /^[0-9a-f:]+$/i.test(b)) return false;
+  const aParts = a.split('.');
+  const bParts = b.split('.');
+  if (aParts.length < 2 || bParts.length < 2) return false;
+  return aParts.slice(-2).join('.') === bParts.slice(-2).join('.');
+}
+
+export function requestMatchMatchesUrl(match, candidateUrl, request = {}) {
   if (match?.enabled === false) return false;
-  if (isAllRequestsMatch(match)) return true;
-  if (match?.runtimeValidationReason) return false;
+  const normalized = normalizeRequestMatch(match);
+  if (normalized.enabled === false) return false;
   if (String(candidateUrl || '').length > RequestFilterLimits.MAX_TEST_URL_LENGTH) {
+    return false;
+  }
+  if (normalized.runtimeValidationReason || !normalized.validation.valid) {
     return false;
   }
 
@@ -606,8 +758,44 @@ export function requestMatchMatchesUrl(match, candidateUrl) {
     return false;
   }
 
-  const expression = String(match?.expression || '').trim();
-  const parsed = parseRequestExpression(expression, match?.typeOverride || null);
+  const hostname = url.hostname.toLowerCase();
+  if (normalized.excludedDomains.some(domain =>
+    hostname === domain || hostname.endsWith(`.${domain}`)
+  )) {
+    return false;
+  }
+
+  const method = String(request?.method || '').trim().toUpperCase();
+  if (method && normalized.methods.length
+    && !normalized.methods.includes(method)) {
+    return false;
+  }
+
+  const resourceType = String(
+    request?.resourceType || request?.type || ''
+  ).trim().toLowerCase();
+  if (resourceType && normalized.resourceTypes.length
+    && !normalized.resourceTypes.includes(resourceType)) {
+    return false;
+  }
+
+  if (normalized.party !== 'any' && request?.initiatorUrl) {
+    let initiatorHost = '';
+    try {
+      initiatorHost = new URL(request.initiatorUrl).hostname.toLowerCase();
+    } catch (_) {
+      initiatorHost = '';
+    }
+    if (initiatorHost) {
+      const firstParty = sameSite(hostname, initiatorHost);
+      if ((normalized.party === 'first') !== firstParty) return false;
+    }
+  }
+
+  const expression = normalized.expression.trim();
+  if (!expression) return true;
+
+  const parsed = parseRequestExpression(expression, normalized.typeOverride || null);
   if (!parsed.valid) return false;
 
   if (parsed.kind === 'exactHost') {
@@ -618,7 +806,6 @@ export function requestMatchMatchesUrl(match, candidateUrl) {
   if (parsed.kind === 'hostWildcard') {
     if (expression.startsWith('*.')) {
       const domain = expression.slice(2).toLowerCase();
-      const hostname = url.hostname.toLowerCase();
       return hostname === domain || hostname.endsWith(`.${domain}`);
     }
     const candidate = expression.includes(':') ? url.host : url.hostname;

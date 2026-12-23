@@ -1,6 +1,6 @@
 {
   "name": "headerkit",
-  "version": "1.0.0",
+  "version": "01.001.00",
   "description": "HeaderKit — лёгкий редактор HTTP-заголовков для Chrome и Edge: наборы, условия запросов, импорт и экспорт JSON. Без рекламы и трекинга.",
   "scripts": {
     "dev": "BUILD_ENV=dev rollup -c --watch",

@@ -107,6 +107,46 @@
                 aria-describedby="urlTesterResult" aria-invalid="false">
               <button id="urlTesterRun" class="hk-test-run" type="button" data-i18n="test" disabled>Проверить</button>
             </div>
+            <div class="hk-tester-options">
+              <label class="hk-tester-field">
+                <span data-i18n="testMethodLabel">Метод запроса</span>
+                <select id="urlTesterMethod" class="hk-input"
+                  aria-label="Метод запроса" data-i18n-aria-label="testMethodLabel">
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                  <option value="HEAD">HEAD</option>
+                  <option value="OPTIONS">OPTIONS</option>
+                </select>
+              </label>
+              <label class="hk-tester-field">
+                <span data-i18n="testResourceTypeLabel">Тип ресурса</span>
+                <select id="urlTesterResourceType" class="hk-input"
+                  aria-label="Тип ресурса" data-i18n-aria-label="testResourceTypeLabel">
+                  <option value="main_frame" data-i18n="resourceMainFrame">Страница</option>
+                  <option value="sub_frame" data-i18n="resourceSubFrame">Фрейм</option>
+                  <option value="stylesheet" data-i18n="resourceStylesheet">Стили</option>
+                  <option value="script" data-i18n="resourceScript">Скрипт</option>
+                  <option value="image" data-i18n="resourceImage">Изображение</option>
+                  <option value="font" data-i18n="resourceFont">Шрифт</option>
+                  <option value="object" data-i18n="resourceObject">Объект</option>
+                  <option value="xmlhttprequest" data-i18n="resourceXmlhttprequest">XHR/Fetch</option>
+                  <option value="ping" data-i18n="resourcePing">Ping</option>
+                  <option value="csp_report" data-i18n="resourceCspReport">CSP-отчёт</option>
+                  <option value="media" data-i18n="resourceMedia">Медиа</option>
+                  <option value="websocket" data-i18n="resourceWebsocket">WebSocket</option>
+                  <option value="other" data-i18n="resourceOther">Другое</option>
+                </select>
+              </label>
+            </div>
+            <div class="hk-tester-row hk-tester-page">
+              <input id="urlTesterInitiator" class="hk-input"
+                placeholder="https://example.com/ (необязательно)"
+                data-i18n-placeholder="testPagePlaceholder"
+                aria-label="URL страницы (инициатор)" data-i18n-aria-label="testPageLabel">
+            </div>
             <div id="urlTesterResult" class="hk-tester-result" aria-live="polite" hidden></div>
           </div>
         </div>

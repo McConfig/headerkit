@@ -1,7 +1,10 @@
 import { HeaderSet } from '../src/core/HeaderSet.js';
 import {
+  allSetsFileName,
   exportFileName,
   parseSetFile,
+  parseTransferFile,
+  serializeAllSets,
   serializeSet
 } from '../src/core/transfer.js';
 
@@ -152,4 +155,93 @@ test('отклоняет слишком большой файл', () => {
 test('формирует безопасное имя файла', () => {
   expect(exportFileName('Работа: прод/тест')).toBe('headerkit-Работа прод тест.json');
   expect(exportFileName('  ')).toBe('headerkit-набор.json');
+});
+
+
+describe('экспорт и импорт всех наборов', () => {
+  test('экспортирует все наборы в файл формата версии 2', () => {
+    const first = sourceSet();
+    const second = new HeaderSet({
+      name: 'Дом',
+      active: false,
+      headers: [{ name: 'X-Home', value: '1', enabled: true }],
+      conditions: [{
+        expression: '',
+        methods: ['POST'],
+        resourceTypes: ['xmlhttprequest'],
+        party: 'third',
+        excludedDomains: ['*.skip.example.com'],
+        enabled: true
+      }]
+    });
+    const json = serializeAllSets([first, second], new Date('2026-12-23T10:00:00Z'));
+    expect(json.endsWith('\n')).toBe(true);
+    const parsedJson = JSON.parse(json);
+    expect(parsedJson.format).toBe('headerkit');
+    expect(parsedJson.version).toBe(2);
+    expect(parsedJson.exportedAt).toBe('2026-12-23T10:00:00.000Z');
+    expect(parsedJson.sets).toHaveLength(2);
+    expect(parsedJson.sets[1].active).toBe(false);
+    expect(parsedJson.sets[1].conditions[0]).toEqual({
+      expression: '',
+      enabled: true,
+      methods: ['POST'],
+      resourceTypes: ['xmlhttprequest'],
+      party: 'third',
+      excludedDomains: ['skip.example.com']
+    });
+
+    const parsed = parseTransferFile(json);
+    expect(parsed.kind).toBe('sets');
+    expect(parsed.sets.map(set => set.name)).toEqual(['Работа', 'Дом']);
+    expect(parsed.sets[1].active).toBe(false);
+    expect(parsed.sets[1].conditions[0]).toEqual(expect.objectContaining({
+      methods: ['POST'],
+      resourceTypes: ['xmlhttprequest'],
+      party: 'third',
+      excludedDomains: ['skip.example.com']
+    }));
+    expect(serializeSet(parsed.sets[0])).toBe(serializeSet(first));
+  });
+
+  test('автоопределяет файл с несколькими наборами без обёртки', () => {
+    const parsed = parseTransferFile(JSON.stringify({
+      sets: [
+        { name: 'Первый', headers: [{ name: 'X-A', value: '1' }], conditions: [] },
+        { name: 'Второй', headers: [{ name: 'X-B', value: '2' }], conditions: [] }
+      ]
+    }));
+    expect(parsed.kind).toBe('sets');
+    expect(parsed.sets.map(set => set.name)).toEqual(['Первый', 'Второй']);
+  });
+
+  test('различает одиночный набор и все наборы', () => {
+    expect(parseTransferFile(serializeSet(sourceSet())).kind).toBe('set');
+    expect(parseTransferFile(JSON.stringify({
+      format: 'headerkit',
+      version: 2,
+      sets: [{ name: 'Один', headers: [{ name: 'X-A', value: '1' }] }]
+    })).kind).toBe('sets');
+  });
+
+  test('отклоняет пустой и слишком большой список наборов', () => {
+    expect(() => parseTransferFile(JSON.stringify({
+      format: 'headerkit',
+      version: 2,
+      sets: []
+    }))).toThrow('В файле нет наборов');
+    expect(() => parseTransferFile(JSON.stringify({
+      format: 'headerkit',
+      version: 2,
+      sets: Array.from({ length: 201 }, (_, index) => ({
+        name: `Набор ${index}`,
+        headers: []
+      }))
+    }))).toThrow('В файле не может быть больше 200 наборов');
+  });
+
+  test('формирует имя файла со всеми наборами по дате', () => {
+    expect(allSetsFileName(new Date('2026-12-23T10:00:00Z')))
+      .toBe('headerkit-all-2026-12-23.json');
+  });
 });

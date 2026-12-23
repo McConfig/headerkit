@@ -8,14 +8,22 @@ import { HeaderSet } from '../../core/HeaderSet.js';
 import { HeaderReorder } from './HeaderReorder.js';
 import {
   normalizeRequestMatch,
-  RequestFilterLimits,
-  requestMatchMatchesUrl
+  RequestFilterLimits
 } from '../../core/conditions.js';
 import {
   serializeSet,
-  parseSetFile,
+  serializeAllSets,
+  allSetsFileName,
+  parseTransferFile,
   exportFileName
 } from '../../core/transfer.js';
+import {
+  buildTestResult,
+  collectTestJobs,
+  evaluateTestLocally,
+  hasRegexJobs,
+  testConditionKey
+} from '../../core/tester.js';
 import { ValidationUtils } from '../../core/validation.js';
 import { t, applyI18n } from '../../core/i18n.js';
 import {
@@ -23,7 +31,6 @@ import {
   ICON,
   hasEffectiveHeaders,
   uiState,
-  activeConditions,
   findOverridingSet,
   selectorValue
 } from './state.js';
@@ -33,7 +40,8 @@ import {
   renderSummary,
   renderConditionRows,
   summaryText,
-  conditionTag
+  conditionTag,
+  conditionLabel
 } from './components/Conditions.js';
 import { noticeText } from './components/Notice.js';
 
@@ -59,10 +67,18 @@ export class Popup {
     this.conditionsOpen = false;
     this.testerOpen = false;
     this.testValue = '';
+    this.testMethod = 'GET';
+    this.testResourceType = 'main_frame';
+    this.testInitiatorValue = '';
     this.testSubmitted = false;
     this.testPending = false;
     this.testError = '';
     this.testMatchedConditions = new Set();
+    this.testMatchKeys = new Set();
+    this.testAutoFireSetIds = new Set();
+    this.testResult = null;
+    this.expandedConditions = new Set();
+    this.canUndoImport = false;
     this.menuOpen = false;
     this.renamingSet = false;
     this.renameDraft = '';
@@ -109,6 +125,9 @@ export class Popup {
     this.$testUrl = document.getElementById('testUrlBtn');
     this.$tester = document.getElementById('urlTester');
     this.$testerInput = document.getElementById('urlTesterInput');
+    this.$testerMethod = document.getElementById('urlTesterMethod');
+    this.$testerResourceType = document.getElementById('urlTesterResourceType');
+    this.$testerInitiator = document.getElementById('urlTesterInitiator');
     this.$testerRun = document.getElementById('urlTesterRun');
     this.$testerResult = document.getElementById('urlTesterResult');
     this.$testerDone = document.getElementById('urlTesterDone');
@@ -176,6 +195,7 @@ export class Popup {
     }
     this.sets = (state?.sets || []).map(set => new HeaderSet(set));
     this.selectedSetId = state?.selectedSetId || this.sets[0]?.id || '';
+    this.canUndoImport = state?.canUndoImport === true;
     this.currentSet = this.sets.find(set => set.id === this.selectedSetId)
       || this.sets[0] || null;
     if (this.currentSet) this.selectedSetId = this.currentSet.id;
@@ -324,6 +344,17 @@ export class Popup {
     if (this.$testerInput && this.$testerInput.value !== this.testValue) {
       this.$testerInput.value = this.testValue;
     }
+    if (this.$testerMethod && this.$testerMethod.value !== this.testMethod) {
+      this.$testerMethod.value = this.testMethod;
+    }
+    if (this.$testerResourceType
+      && this.$testerResourceType.value !== this.testResourceType) {
+      this.$testerResourceType.value = this.testResourceType;
+    }
+    if (this.$testerInitiator
+      && this.$testerInitiator.value !== this.testInitiatorValue) {
+      this.$testerInitiator.value = this.testInitiatorValue;
+    }
     if (this.$testerRun) {
       this.$testerRun.disabled = this.ui.paused
         || !this.testValue.trim()
@@ -471,33 +502,78 @@ export class Popup {
     });
 
     this.$conditions?.addEventListener('input', event => {
+      if (event.target.matches('.hk-condition-excluded')) {
+        this.handleExcludedInput(event);
+        return;
+      }
       if (!event.target.matches('.hk-condition-input')) return;
       const row = event.target.closest('.hk-condition-row');
       const id = row?.dataset.conditionId;
-      const normalized = normalizeRequestMatch({ expression: event.target.value });
-      this.stopTestWorker();
+      const condition = this.currentSet?.conditions?.find(item => item.id === id);
+      const normalized = normalizeRequestMatch({
+        ...(condition || {}),
+        expression: event.target.value,
+        runtimeValidationReason: ''
+      });
+      this.clearTestResult();
       this.updateCondition(id, {
         expression: event.target.value,
         runtimeValidationReason: ''
       }, true);
       const suggestions = row?.querySelector('.hk-suggestions');
       if (suggestions) suggestions.hidden = !!event.target.value.trim();
-      const invalid = !!event.target.value.trim() && !normalized.validation.valid;
-      event.target.setAttribute('aria-invalid', String(invalid));
+      const invalid = !normalized.validation.valid;
+      event.target.setAttribute('aria-invalid', String(
+        !!event.target.value.trim() && invalid
+      ));
       const error = row?.querySelector('.hk-condition-error');
       if (error) {
-        error.hidden = !invalid;
+        error.hidden = !invalid || !normalized.validation.reason;
         error.textContent = invalid ? normalized.validation.reason : '';
       }
       this.updateSummaryOnly();
+      this.renderTestResult();
     });
     this.$conditions?.addEventListener('change', event => {
-      if (!event.target.matches('.hk-condition-toggle')) return;
-      const id = event.target.closest('.hk-condition-row')?.dataset.conditionId;
-      this.updateCondition(id, { enabled: event.target.checked });
-      this.renderConditions();
+      const row = event.target.closest('.hk-condition-row');
+      const id = row?.dataset.conditionId;
+      if (!id) return;
+      if (event.target.matches('.hk-condition-toggle')) {
+        this.updateCondition(id, { enabled: event.target.checked });
+        this.renderConditions();
+        return;
+      }
+      if (event.target.matches('.hk-method-check')) {
+        const methods = [...row.querySelectorAll('.hk-method-check:checked')]
+          .map(input => input.value);
+        this.updateCondition(id, { methods }, true);
+        this.renderConditions();
+        return;
+      }
+      if (event.target.matches('.hk-resource-check')) {
+        const resourceTypes = [...row.querySelectorAll('.hk-resource-check:checked')]
+          .map(input => input.value);
+        this.updateCondition(id, { resourceTypes }, true);
+        this.renderConditions();
+        return;
+      }
+      if (event.target.matches('.hk-condition-party')) {
+        this.updateCondition(id, { party: event.target.value }, true);
+        this.renderConditions();
+      }
     });
     this.$conditions?.addEventListener('click', event => {
+      const summary = event.target.closest('.hk-condition-extra-summary');
+      if (summary) {
+        const row = summary.closest('.hk-condition-row');
+        const details = summary.closest('details');
+        const id = row?.dataset.conditionId;
+        if (id && details) {
+          if (details.open) this.expandedConditions.delete(id);
+          else this.expandedConditions.add(id);
+        }
+        return;
+      }
       const removeButton = event.target.closest('.hk-remove-condition');
       if (removeButton) {
         this.deleteCondition(removeButton.closest('.hk-condition-row')?.dataset.conditionId);
@@ -533,14 +609,30 @@ export class Popup {
     });
 
     this.$testerInput?.addEventListener('input', event => {
-      this.stopTestWorker();
       this.testValue = event.target.value;
-      this.testSubmitted = false;
-      this.testPending = false;
-      this.testError = '';
-      this.testMatchedConditions.clear();
-      this.$testerRun.disabled = !this.testValue.trim();
+      this.clearTestResult();
+      if (this.$testerRun) this.$testerRun.disabled = !this.testValue.trim();
       this.renderTestResult();
+    });
+    const rerunIfSubmitted = () => {
+      if (this.testSubmitted && this.testValue.trim()) {
+        this.runUrlTest();
+        return;
+      }
+      this.clearTestResult();
+      this.renderTestResult();
+    };
+    this.$testerMethod?.addEventListener('change', event => {
+      this.testMethod = event.target.value;
+      rerunIfSubmitted();
+    });
+    this.$testerResourceType?.addEventListener('change', event => {
+      this.testResourceType = event.target.value;
+      rerunIfSubmitted();
+    });
+    this.$testerInitiator?.addEventListener('input', event => {
+      this.testInitiatorValue = event.target.value;
+      rerunIfSubmitted();
     });
     this.$testerInput?.addEventListener('keydown', event => {
       if (event.key === 'Enter') {
@@ -594,6 +686,15 @@ export class Popup {
       await this.setShowNotes(!this.showNotes);
       return;
     }
+    if (event.target.closest('.hk-export-all-sets')) {
+      this.exportAllSetsJson();
+      this.closeMenu();
+      return;
+    }
+    if (event.target.closest('.hk-undo-import')) {
+      await this.undoImport();
+      return;
+    }
     if (event.target.closest('.hk-rename-set')) {
       this.beginRename();
     } else if (event.target.closest('.hk-duplicate-set')) {
@@ -602,6 +703,53 @@ export class Popup {
       await this.startHeaderReorder(this.currentSet.id);
     } else if (event.target.closest('.hk-delete-set')) {
       await this.confirmAndDeleteSet(this.currentSet.id);
+    }
+  }
+
+  handleExcludedInput(event) {
+    const row = event.target.closest('.hk-condition-row');
+    const id = row?.dataset.conditionId;
+    if (!id) return;
+    const condition = this.currentSet?.conditions?.find(item => item.id === id);
+    const normalized = normalizeRequestMatch({
+      ...(condition || {}),
+      excludedDomains: event.target.value,
+      runtimeValidationReason: ''
+    });
+    this.clearTestResult();
+    this.updateCondition(id, {
+      excludedDomains: event.target.value,
+      runtimeValidationReason: ''
+    }, true);
+    const invalid = !normalized.validation.valid;
+    event.target.setAttribute('aria-invalid', String(invalid));
+    const input = row?.querySelector('.hk-condition-input');
+    if (input) input.setAttribute('aria-invalid', String(invalid));
+    const error = row?.querySelector('.hk-condition-error');
+    if (error) {
+      error.hidden = !invalid;
+      error.textContent = invalid ? normalized.validation.reason : '';
+    }
+    this.updateSummaryOnly();
+    this.renderTestResult();
+  }
+
+  clearTestResult() {
+    this.stopTestWorker();
+    this.testSubmitted = false;
+    this.testPending = false;
+    this.testError = '';
+    this.testResult = null;
+    this.testMatchedConditions.clear();
+    this.testMatchKeys.clear();
+    this.testAutoFireSetIds = new Set();
+    this.$conditions?.querySelectorAll('.hk-condition-row').forEach(row => {
+      row.classList.remove('is-match', 'is-miss');
+    });
+    if (this.$testerRun) {
+      this.$testerRun.disabled = this.ui.paused
+        || !this.testValue.trim()
+        || this.testPending;
     }
   }
 
@@ -898,33 +1046,57 @@ export class Popup {
     this._testWorker = null;
   }
 
-  runTestSynchronously(testUrl) {
-    const active = activeConditions(this.currentSet.conditions);
-    if (active.some(condition => condition.effectiveType === 'regex')) {
+  testerRequest(testUrl) {
+    const initiatorUrl = this.normalizedTestUrl(this.testInitiatorValue);
+    return {
+      url: testUrl,
+      method: this.testMethod,
+      resourceType: this.testResourceType,
+      initiatorUrl: initiatorUrl || ''
+    };
+  }
+
+  applyTestResult(result) {
+    this.testResult = result;
+    const currentIds = new Set(
+      (this.currentSet?.conditions || []).map(condition => condition.id)
+    );
+    this.testMatchedConditions = new Set(
+      (result?.firedSets || [])
+        .filter(set => set.id === this.currentSet?.id)
+        .flatMap(set => set.matchedConditionIds || [])
+        .filter(id => currentIds.has(id))
+    );
+  }
+
+  runTestSynchronously(testUrl, request) {
+    const evaluated = evaluateTestLocally(this.sets, request);
+    if (evaluated.regexUnsupported) {
       this.testPending = false;
       this.testError = t('regexTestingUnavailable');
+      this.testResult = null;
       this.renderConditions();
       return;
     }
-    this.testMatchedConditions = new Set(
-      (this.currentSet.conditions || [])
-        .filter(condition => requestMatchMatchesUrl(condition, testUrl))
-        .map(condition => condition.id)
-    );
     this.testPending = false;
+    this.applyTestResult(evaluated);
     this.renderConditions();
   }
 
-  markTestTimeout(conditionId) {
+  markTestTimeout(conditionId, setId) {
     const reason = t('filterTooComplex');
-    if (conditionId) {
-      this.currentSet.conditions = (this.currentSet.conditions || []).map(condition =>
+    const targetId = setId || this.currentSet.id;
+    const set = this.sets.find(item => item.id === targetId);
+    if (conditionId && set) {
+      set.conditions = (set.conditions || []).map(condition =>
         condition.id === conditionId
           ? normalizeRequestMatch({ ...condition, runtimeValidationReason: reason })
           : condition
       );
-      this.touchedConditions.add(conditionId);
-      this.persistSet(this.currentSet);
+      if (set.id === this.currentSet.id) {
+        this.touchedConditions.add(conditionId);
+        this.persistSet(this.currentSet);
+      }
     }
     this.testPending = false;
     this.testError = reason;
@@ -937,45 +1109,60 @@ export class Popup {
     this.testSubmitted = true;
     this.testPending = false;
     this.testError = '';
+    this.testResult = null;
     this.testMatchedConditions.clear();
+    this.testMatchKeys.clear();
+    this.testAutoFireSetIds = new Set();
 
     const testUrl = this.normalizedTestUrl(this.testValue);
     if (!testUrl) {
       this.renderConditions();
       return;
     }
-    if (!activeConditions(this.currentSet.conditions).length) {
+    const request = this.testerRequest(testUrl);
+    const { jobs, autoFireSetIds } = collectTestJobs(this.sets);
+    if (!jobs.length) {
+      this.testPending = false;
+      this.applyTestResult(buildTestResult(this.sets, {
+        matchedKeys: new Set(),
+        autoFireSetIds
+      }));
       this.renderConditions();
+      return;
+    }
+    if (!hasRegexJobs(jobs)) {
+      this.runTestSynchronously(testUrl, request);
       return;
     }
 
     const WorkerClass = globalThis.Worker;
     const workerUrl = globalThis.chrome?.runtime?.getURL?.('worker.js');
     if (typeof WorkerClass !== 'function' || !workerUrl) {
-      this.runTestSynchronously(testUrl);
+      this.runTestSynchronously(testUrl, request);
       return;
     }
 
     const runId = ++this._testRunId;
-    let activeConditionId = null;
+    let activeJob = null;
     try {
       this._testWorker = new WorkerClass(workerUrl);
     } catch (_) {
-      this.runTestSynchronously(testUrl);
+      this.runTestSynchronously(testUrl, request);
       return;
     }
 
     this.testPending = true;
+    this._testAutoFireSetIds = autoFireSetIds;
     this._testWorker.onmessage = event => {
       const message = event.data || {};
       if (message.runId !== runId) return;
       if (message.type === 'started') {
-        activeConditionId = message.filterId;
+        activeJob = { filterId: message.filterId, setId: message.setId };
         if (this._testTimer) clearTimeout(this._testTimer);
         this._testTimer = setTimeout(() => {
-          const timedOut = activeConditionId;
+          const timedOut = activeJob;
           this.stopTestWorker();
-          this.markTestTimeout(timedOut);
+          this.markTestTimeout(timedOut?.filterId, timedOut?.setId);
         }, RequestFilterLimits.REGEX_TEST_TIMEOUT_MS);
         return;
       }
@@ -984,26 +1171,45 @@ export class Popup {
           clearTimeout(this._testTimer);
           this._testTimer = null;
         }
-        if (message.matches) this.testMatchedConditions.add(message.filterId);
-        activeConditionId = null;
+        if (message.matches) {
+          this.testMatchKeys.add(testConditionKey(
+            message.setId || this.currentSet.id,
+            message.filterId
+          ));
+        }
+        activeJob = null;
         return;
       }
       if (message.type === 'done') {
         this.stopTestWorker();
         this.testPending = false;
+        this.applyTestResult(buildTestResult(this.sets, {
+          matchedKeys: this.testMatchKeys,
+          autoFireSetIds: this._testAutoFireSetIds || new Set()
+        }));
         this.renderConditions();
       }
     };
     this._testWorker.onerror = () => {
       this.stopTestWorker();
-      this.markTestTimeout(activeConditionId);
+      this.markTestTimeout(activeJob?.filterId, activeJob?.setId);
     };
     this._testWorker.postMessage({
       runId,
       candidateUrl: testUrl,
-      filters: this.currentSet.conditions
+      request,
+      sets: this.sets.map(set => ({
+        id: set.id,
+        active: set.active,
+        conditions: set.conditions
+      }))
     });
     this.renderConditions();
+  }
+
+  testConditionText(set, conditionId) {
+    const condition = (set?.conditions || []).find(item => item.id === conditionId);
+    return condition ? conditionLabel(condition) : t('testerConditionAllRequests');
   }
 
   renderTestResult() {
@@ -1035,16 +1241,82 @@ export class Popup {
       this.$testerResult.textContent = t('enterValidUrl');
       return;
     }
-    if (!activeConditions(this.currentSet.conditions).length) {
-      this.$testerResult.classList.add('is-match');
-      this.$testerResult.textContent = t('matchesAllRequests');
-      return;
+    const result = this.testResult || {
+      firedSets: [],
+      finalHeaders: [],
+      conflicts: [],
+      matchedCount: 0
+    };
+    const fired = result.firedSets || [];
+    const count = result.matchedCount || 0;
+    const hasAnyMatch = fired.length > 0;
+    this.$testerResult.classList.add(hasAnyMatch ? 'is-match' : 'is-miss');
+
+    let status;
+    if (!hasAnyMatch) status = t('noRuleMatches');
+    else if (count === 0) status = t('matchesAllRequests');
+    else status = count === 1 ? t('matchedByOne') : t('matchedByMany', count);
+
+    const escape = value => this.escape(value);
+    const sections = [];
+    sections.push(`<div class="hk-tester-status">${escape(status)}</div>`);
+
+    if (fired.length) {
+      const items = fired.map(set => {
+        const allSet = this.sets.find(item => item.id === set.id);
+        const conditionTexts = (set.matchedConditionIds || [])
+          .map(id => this.testConditionText(allSet, id));
+        const sub = conditionTexts.length
+          ? `<span class="hk-tester-sub">${escape(conditionTexts.join(' · '))}</span>`
+          : '';
+        const headers = (set.headers || []).length
+          ? `<span class="hk-tester-headers">${set.headers.map(header =>
+            `<span>${escape(header.direction === 'response'
+              ? t('responseDirection') : t('requestDirection'))}: ${escape(header.name)}: ${escape(header.value)}</span>`
+          ).join('')}</span>`
+          : '';
+        return `<li><strong>${escape(set.name)}</strong>${sub}${headers}</li>`;
+      }).join('');
+      sections.push(`
+        <div class="hk-tester-section">
+          <div class="hk-tester-section-title">${escape(t('testerFiredSets'))}</div>
+          <ul class="hk-tester-list">${items}</ul>
+        </div>`);
     }
-    const count = this.testMatchedConditions.size;
-    this.$testerResult.classList.add(count ? 'is-match' : 'is-miss');
-    this.$testerResult.textContent = count
-      ? (count === 1 ? t('matchedByOne') : t('matchedByMany', count))
-      : t('noRuleMatches');
+
+    const finalHeaders = result.finalHeaders || [];
+    const finalItems = finalHeaders.length
+      ? `<ul class="hk-tester-list">${finalHeaders.map(header =>
+        `<li>${escape(header.direction === 'response'
+          ? t('responseDirection') : t('requestDirection'))}: ${escape(header.name)}: ${escape(header.value)}
+          <span class="hk-tester-sub">${escape(header.setName || '')}</span></li>`
+      ).join('')}</ul>`
+      : `<div class="hk-tester-note">${escape(t('testerNoHeaders'))}</div>`;
+    sections.push(`
+      <div class="hk-tester-section">
+        <div class="hk-tester-section-title">${escape(t('testerFinalHeaders'))}</div>
+        ${finalItems}
+      </div>`);
+
+    const conflicts = result.conflicts || [];
+    const conflictItems = conflicts.length
+      ? `<ul class="hk-tester-list">${conflicts.map(conflict =>
+        `<li class="hk-tester-conflict">${escape(t('testerConflictLine', [
+          conflict.name,
+          conflict.previousSetName || '',
+          conflict.previousValue,
+          conflict.winnerSetName || '',
+          conflict.winnerValue
+        ]))}</li>`
+      ).join('')}</ul>`
+      : `<div class="hk-tester-note">${escape(t('testerNoConflicts'))}</div>`;
+    sections.push(`
+      <div class="hk-tester-section">
+        <div class="hk-tester-section-title">${escape(t('testerConflicts'))}</div>
+        ${conflictItems}
+      </div>`);
+
+    this.$testerResult.innerHTML = sections.join('');
   }
 
   closeTester(focusButton) {
@@ -1054,7 +1326,10 @@ export class Popup {
     this.testSubmitted = false;
     this.testPending = false;
     this.testError = '';
+    this.testResult = null;
     this.testMatchedConditions.clear();
+    this.testMatchKeys.clear();
+    this.testAutoFireSetIds = new Set();
     if (this.$tester) this.$tester.hidden = true;
     if (this.$testUrl && this.currentSet?.conditions.length && this.conditionsOpen) {
       this.$testUrl.hidden = false;
@@ -1232,38 +1507,156 @@ export class Popup {
     await mutation;
   }
 
-  exportSetJson() {
-    if (!this.currentSet) return false;
-    const text = serializeSet(this.currentSet);
+  downloadJson(fileName, text) {
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = exportFileName(this.currentSet.name);
+    link.download = fileName;
     link.hidden = true;
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL?.(url), 0);
+  }
+
+  exportSetJson() {
+    if (!this.currentSet) return false;
+    const text = serializeSet(this.currentSet);
+    this.downloadJson(exportFileName(this.currentSet.name), text);
     if (this.$headerStatus) this.$headerStatus.textContent = t('exported');
     this.showButtonFeedback(this.$export, t('exported'), true);
     return true;
   }
 
+  exportAllSetsJson() {
+    if (!this.sets.length) return false;
+    const text = serializeAllSets(this.sets);
+    this.downloadJson(allSetsFileName(), text);
+    if (this.$headerStatus) this.$headerStatus.textContent = t('exported');
+    return true;
+  }
+
+  importConflictDialog(names) {
+    return new Promise(resolve => {
+      const overlay = document.createElement('div');
+      overlay.className = 'hk-overlay';
+      const rows = names.map(name => {
+        const key = name.trim().toLowerCase();
+        return `
+          <label class="hk-import-conflict-row">
+            <span class="hk-import-conflict-name">${this.escape(name)}</span>
+            <select class="hk-input hk-import-resolution" data-conflict-key="${this.escape(key)}">
+              <option value="replace">${t('importConflictReplace')}</option>
+              <option value="rename" selected>${t('importConflictRename')}</option>
+              <option value="copy">${t('importConflictCopy')}</option>
+            </select>
+          </label>
+        `;
+      }).join('');
+      overlay.innerHTML = `
+        <div class="hk-modal hk-import-conflicts" role="dialog" aria-modal="true">
+          <h2>${t('importConflictTitle')}</h2>
+          <p>${t('importConflictBody')}</p>
+          ${rows}
+          <div class="hk-modal-actions">
+            <button class="hk-modal-button" data-action="cancel" type="button">${t('importCancel')}</button>
+            <button class="hk-modal-button" data-action="confirm" type="button">${t('importConfirm')}</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+      const finish = value => {
+        overlay.remove();
+        resolve(value);
+      };
+      overlay.addEventListener('click', event => {
+        if (event.target === overlay) return finish(null);
+        const action = event.target.closest('[data-action]')?.dataset.action;
+        if (!action) return;
+        if (action === 'cancel') return finish(null);
+        const resolutions = {};
+        overlay.querySelectorAll('.hk-import-resolution').forEach(select => {
+          resolutions[select.dataset.conflictKey] = select.value;
+        });
+        finish(resolutions);
+      });
+      overlay.addEventListener('keydown', event => {
+        if (event.key === 'Escape') finish(null);
+      });
+      setTimeout(() => overlay.querySelector('.hk-import-resolution')?.focus(), 0);
+    });
+  }
+
   async importSetText(text) {
-    const set = parseSetFile(text);
+    const parsed = parseTransferFile(text);
+    if (parsed.kind === 'set') {
+      const response = await this.sendMessage({
+        action: 'importSet',
+        data: this.setSnapshot(parsed.set)
+      });
+      if (!response?.success) {
+        throw new Error(response?.error || t('importFailed'));
+      }
+      await this.refreshSetState();
+      this.resetSetView();
+      this.closeMenu();
+      this.render();
+      return response.data;
+    }
+
+    const existingKeys = new Set(this.sets.map(set => set.name.trim().toLowerCase()));
+    const conflictNames = [];
+    const seenConflicts = new Set();
+    parsed.sets.forEach(set => {
+      const key = set.name.trim().toLowerCase();
+      if (!existingKeys.has(key) || seenConflicts.has(key)) return;
+      seenConflicts.add(key);
+      conflictNames.push(set.name);
+    });
+
+    let resolutions = {};
+    if (conflictNames.length) {
+      const chosen = await this.importConflictDialog(conflictNames);
+      if (!chosen) return { canceled: true, importedCount: 0 };
+      resolutions = chosen;
+    }
+
     const response = await this.sendMessage({
-      action: 'importSet',
-      data: this.setSnapshot(set)
+      action: 'importSets',
+      data: {
+        sets: parsed.sets.map(set => this.setSnapshot(set)),
+        resolutions
+      }
     });
     if (!response?.success) {
       throw new Error(response?.error || t('importFailed'));
     }
-    await this.refreshSetState();
+    if (response.data?.sets) this.applySetState(response.data);
+    else await this.refreshSetState();
     this.resetSetView();
     this.closeMenu();
     this.render();
-    return response.data;
+    return { importedCount: parsed.sets.length };
+  }
+
+  async undoImport() {
+    try {
+      const response = await this.sendMessage({ action: 'undoImport' });
+      if (!response?.success) {
+        throw new Error(response?.error || t('importUndoFailed'));
+      }
+      if (response.data?.sets) this.applySetState(response.data);
+      else await this.refreshSetState();
+      this.resetSetView();
+      this.closeMenu();
+      this.render();
+      if (this.$headerStatus) this.$headerStatus.textContent = t('importUndone');
+    } catch (error) {
+      const message = error?.message || t('importUndoFailed');
+      console.warn(message);
+      if (this.$headerStatus) this.$headerStatus.textContent = message;
+    }
   }
 
   handleImportFile(event) {
@@ -1282,9 +1675,12 @@ export class Popup {
         ? file.text()
         : new Response(file).text())
       .then(text => this.importSetText(text))
-      .then(() => {
-        if (this.$headerStatus) this.$headerStatus.textContent = t('imported');
-        this.showButtonFeedback(this.$import, t('imported'), true);
+      .then(result => {
+        if (result?.canceled) return;
+        const count = result?.importedCount ?? (result ? 1 : 0);
+        const message = count > 1 ? t('importedSets', count) : t('imported');
+        if (this.$headerStatus) this.$headerStatus.textContent = message;
+        this.showButtonFeedback(this.$import, message, true);
       })
       .catch(fail);
   }
